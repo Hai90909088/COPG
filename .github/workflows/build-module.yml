@@ -109,6 +109,18 @@ jobs:
             fi
           done
 
+      - name: Verify required WebUI entry point
+        run: |
+          set -e
+          for f in webroot/index.html webroot/css/style.css webroot/js/boot.js; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Missing or empty required file: $f"
+              exit 1
+            fi
+            echo "OK  $f"
+          done
+
+
   build:
     name: Package COPG Flashable ZIP
     needs: validate
@@ -255,8 +267,12 @@ jobs:
           (
             cd "$STAGE"
             zip -r -q -X "../../$ZIP_NAME" . \
-              -x '.*' '*/.*' '*.tmp' '*.bak' '*.log' '__MACOSX/*' 'webroot/icons/*' 'package.json' 'index.html'
+              -x '.*' '*/.*' '*.tmp' '*.bak' '*.log' '__MACOSX/*' 'webroot/icons/*'
           )
+          unzip -Z1 "$ZIP_NAME" | grep -qx 'webroot/index.html' || {
+            echo "::error::webroot/index.html is missing from $ZIP_NAME"
+            exit 1
+          }
           ls -lh "$ZIP_NAME"
 
       - name: Upload ZIP artifact

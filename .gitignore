@@ -31,15 +31,16 @@ webroot/icons/
 *.swo
 *~
 
-# ── Junk / platform wrapper files (keep out of GitHub repo) ──
-package.json
-package-lock.json
-index.html
-metadata.json
-node_modules/
-.aistudio/
-.npm/
-.cache/
+# ── Junk / platform wrapper files (root only — keep out of GitHub repo) ──
+/package.json
+/package-lock.json
+/index.html
+/metadata.json
+/node_modules/
+/.aistudio/
+/.npm/
+/.cache/
+!webroot/index.html
 
 # ── GitHub Actions temporary files ──
 icon_thumb.jpg
