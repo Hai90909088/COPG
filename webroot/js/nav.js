@@ -28,6 +28,9 @@ function navigateTo(pageKey) {
   State.activePage = pageKey;
   const sa = next.querySelector('.scroll-area');
   if (sa) sa.scrollTop = 0;
+  if (pageKey === 'library' && window.Icons && typeof Icons.flushDeferred === 'function') {
+    requestAnimationFrame(() => Icons.flushDeferred());
+  }
 }
 
 $$('.nav-item').forEach(item => {

@@ -21,6 +21,7 @@
     si.zygisk     = info.zygiskLabel || si.zygisk;
     si.rootVersionLabel = info.rootVersionLabel || si.rootVersionLabel;
     si.rootVersion      = info.rootVersion || si.rootVersion;
+    if (typeof info.controllerRunning === 'boolean') si.controllerRunning = info.controllerRunning;
     if (info.version)     { si.version = info.version; }
     if (info.versionCode) { si.versionCode = info.versionCode; }
     if (info.author)      { si.author = info.author; }
@@ -38,30 +39,62 @@
   async function boot() {
     const log = (m, t) => { if (window.logEvent) logEvent(m, t); };
     log('Boot: ' + (window.COPG && COPG.hasBridge() ? 'bridge available' : 'no bridge (preview)'), 'info');
-    try {
-      if (window.COPG && typeof COPG.loadAll === 'function') await COPG.loadAll();
-      log('Config loaded: ' + COPG.listDevices().length + ' devices, ' + COPG.listPackages().length + ' packages.', 'success');
-    } catch (err) {
-      console.error('COPG.loadAll failed:', err);
-    }
-    repaintLibrary();
-    if (window.I18N && typeof I18N.apply === 'function') I18N.apply();
 
-    // Real system/device info (bridge only; preview keeps placeholders).
-    if (window.COPG && typeof COPG.getSystemInfo === 'function') {
-      COPG.getSystemInfo().then(info => {
-        applySystemInfo(info);
-        if (info) log(`System: Android ${info.androidVer} · ${info.rootVersionLabel} · ${info.zygiskLabel} · kernel ${info.kernel}`, 'info');
-      }).catch(() => {});
+    // 1) Instant paint from cached system info (stale-while-revalidate) so opening never feels blank/hung
+    if (window.COPG && typeof COPG.readSysCache === 'function') {
+      const cached = COPG.readSysCache();
+      if (cached) applySystemInfo(cached);
     }
 
-    // Installed-app set → repaint Library so "installed" badges/filter appear.
-    if (window.COPG && typeof COPG.getInstalledPackages === 'function') {
-      COPG.getInstalledPackages().then(set => { repaintLibrary(); log('Installed apps indexed: ' + (set ? set.size : 0) + '.', 'info'); }).catch(() => {});
+    // 2) Fire config load and live system info refresh IN PARALLEL (non-blocking)
+    const cfgPromise = (async () => {
+      try {
+        if (window.COPG && typeof COPG.loadAll === 'function') await COPG.loadAll();
+        log('Config loaded: ' + COPG.listDevices().length + ' devices, ' + COPG.listPackages().length + ' packages.', 'success');
+      } catch (err) {
+        console.error('COPG.loadAll failed:', err);
+      }
+      repaintLibrary();
+      if (window.I18N && typeof I18N.apply === 'function') I18N.apply();
+    })();
+
+    const sysPromise = (window.COPG && typeof COPG.getSystemInfo === 'function')
+      ? COPG.getSystemInfo().then(info => {
+          applySystemInfo(info);
+          if (info) log(`System: Android ${info.androidVer} · ${info.rootVersionLabel} · ${info.zygiskLabel} · kernel ${info.kernel}`, 'info');
+        }).catch(() => {})
+      : Promise.resolve();
+
+    // 3) Pre-warm CPU/GPU model name caches in background after config starts
+    if (window.COPG) {
+      Promise.resolve().then(() => {
+        if (COPG.getCpuModels) COPG.getCpuModels().catch(() => {});
+        if (COPG.getGpuModels) COPG.getGpuModels().catch(() => {});
+      });
     }
 
-    // Make any bottom-sheet (incl. injected modals) drag-to-dismiss.
+    // 4) Wire gestures immediately
     if (window.Gestures && typeof Gestures.init === 'function') Gestures.init();
+
+    await Promise.all([cfgPromise, sysPromise]);
+
+    // 5) Defer installed-app indexing until after first paint so synchronous ksu.listPackages('all')
+    //    cannot freeze the WebView while the dashboard is still opening.
+    const indexApps = () => {
+      if (window.COPG && typeof COPG.getInstalledPackages === 'function') {
+        COPG.getInstalledPackages()
+          .then(set => {
+            if (typeof renderPackages === 'function') renderPackages();
+            log('Installed apps indexed: ' + (set ? set.size : 0) + '.', 'info');
+          })
+          .catch(() => {});
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(indexApps, 120));
+    } else {
+      setTimeout(indexApps, 180);
+    }
   }
 
   if (document.readyState === 'loading') {

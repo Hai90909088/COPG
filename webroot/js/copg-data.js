@@ -79,6 +79,40 @@
     return join(clean(pkg), t);
   }
 
+  /* ─── GPU model value-tag (gpu=<key>) ───
+     Preserves and edits GPU spoofing tags from module/GPU/manifest.json. */
+  const gpuModelOf = pkg => {
+    const t = tagsOf(pkg).find(x => x.indexOf('gpu=') === 0);
+    return t ? t.slice(4) : '';
+  };
+  function setGpuModel(pkg, key) {
+    const t = tagsOf(pkg).filter(x => x.indexOf('gpu=') !== 0);
+    if (key) t.push('gpu=' + key);
+    return join(clean(pkg), t);
+  }
+
+  /* Safe atomic file write (base64 → .tmp → mv) to avoid partial writes / arg quoting issues */
+  async function writeFileAtomic(path, text) {
+    const tmp = `${path}.tmp`;
+    const qp = `'${shq(path)}'`;
+    const qt = `'${shq(tmp)}'`;
+    try {
+      await execCommand(`echo '${b64(text)}' | base64 -d > ${qt} && mv -f ${qt} ${qp}`);
+      return;
+    } catch (_) {
+      try { await execCommand(`rm -f ${qt}`); } catch (__) {}
+    }
+    // Fallback for restricted bridges that reject compound `&&`
+    try {
+      await execCommand(`echo '${b64(text)}' | base64 -d > ${qt}`);
+      await execCommand(`mv -f ${qt} ${qp}`);
+      return;
+    } catch (_) {
+      try { await execCommand(`rm -f ${qt}`); } catch (__) {}
+    }
+    await execCommand(`echo '${shq(text)}' > ${qp}`);
+  }
+
   /* ─── Per-app ANDROID_ID derive (BYTE-FOR-BYTE parity with deriveAndroidId() in
      spoof_module.cpp) ───
      The device profile's ANDROID_ID is a SEED; the native side mixes seed+":"+package
@@ -106,19 +140,31 @@
      BUILTIN in sync with module/CPU/manifest.json. */
   const CPU_DIR = MODULE_DIR + '/CPU';
   const BUILTIN_CPU_MODELS = [
-    { key: 'sd8elite',   name: 'Qualcomm Snapdragon 8 Elite' },
-    { key: '9000',       name: 'HiSilicon Kirin 9000' },
-    { key: '9000s',      name: 'HiSilicon Kirin 9000S' },
-    { key: '9020',       name: 'HiSilicon Kirin 9020' },
-    { key: '9020a',      name: 'HiSilicon Kirin 9020A' },
-    { key: '9030pro',    name: 'HiSilicon Kirin 9030 Pro' },
-    { key: 'xuanjie_o1', name: 'Xiaomi Xring O1' },
-    { key: 'xuanjie_o3', name: 'Xiaomi Xring O3' },
+    { key: 'sd8elite',          name: 'Qualcomm Snapdragon 8 Elite' },
+    { key: '9000',              name: 'HiSilicon Kirin 9000' },
+    { key: '9000s',             name: 'HiSilicon Kirin 9000S' },
+    { key: '9020',              name: 'HiSilicon Kirin 9020' },
+    { key: '9020a',             name: 'HiSilicon Kirin 9020A' },
+    { key: '9030pro',           name: 'HiSilicon Kirin 9030 Pro' },
+    { key: 'xuanjie_o1',        name: 'Xiaomi Xring O1' },
+    { key: 'xuanjie_o3',        name: 'Xiaomi Xring O3' },
+    { key: '9030s',             name: 'HiSilicon Kirin 9030S' },
+    { key: 'dimensity8350',     name: 'MediaTek Dimensity 8350' },
+    { key: 'dimensity9400plus', name: 'MediaTek Dimensity 9400+' },
   ];
   let cpuModelsCache = null;
   async function getCpuModels() {
     if (cpuModelsCache) return cpuModelsCache;
-    if (!hasBridge()) { cpuModelsCache = BUILTIN_CPU_MODELS.slice(); return cpuModelsCache; }
+    if (!hasBridge()) {
+      try {
+        const txt = await readFilePreview('../CPU/manifest.json');
+        const obj = txt ? JSON.parse(txt) : null;
+        const models = (obj && Array.isArray(obj.models))
+          ? obj.models.filter(m => m && m.key && m.name) : [];
+        cpuModelsCache = models.length ? models : BUILTIN_CPU_MODELS.slice();
+      } catch (_) { cpuModelsCache = BUILTIN_CPU_MODELS.slice(); }
+      return cpuModelsCache;
+    }
     try {
       const obj = JSON.parse(await execCommand(`cat ${CPU_DIR}/manifest.json`));
       const models = (obj && Array.isArray(obj.models))
@@ -131,6 +177,41 @@
   function cpuModelName(key) {
     if (!key) return '';
     const m = (cpuModelsCache || BUILTIN_CPU_MODELS).find(x => x.key === key);
+    return m ? m.name : key;
+  }
+
+  /* ─── GPU model library (GPU/manifest.json) ─── */
+  const GPU_DIR = MODULE_DIR + '/GPU';
+  const BUILTIN_GPU_MODELS = [
+    { key: 'adreno830', name: 'Adreno 830 (Snapdragon 8 Elite)',      renderer: 'Adreno (TM) 830', vendor: 'Qualcomm', vendor_id: '0x5143' },
+    { key: 'adreno840', name: 'Adreno 840 (Snapdragon 8 Elite Gen 5)', renderer: 'Adreno (TM) 840', vendor: 'Qualcomm', vendor_id: '0x5143' },
+  ];
+  let gpuModelsCache = null;
+  async function getGpuModels() {
+    if (gpuModelsCache) return gpuModelsCache;
+    if (!hasBridge()) {
+      try {
+        const txt = await readFilePreview('../GPU/manifest.json');
+        const arr = txt ? JSON.parse(txt) : null;
+        const models = Array.isArray(arr)
+          ? arr.filter(m => m && m.key && m.name)
+          : (arr && Array.isArray(arr.models) ? arr.models.filter(m => m && m.key && m.name) : []);
+        gpuModelsCache = models.length ? models : BUILTIN_GPU_MODELS.slice();
+      } catch (_) { gpuModelsCache = BUILTIN_GPU_MODELS.slice(); }
+      return gpuModelsCache;
+    }
+    try {
+      const parsed = JSON.parse(await execCommand(`cat ${GPU_DIR}/manifest.json`));
+      const models = Array.isArray(parsed)
+        ? parsed.filter(m => m && m.key && m.name)
+        : (parsed && Array.isArray(parsed.models) ? parsed.models.filter(m => m && m.key && m.name) : []);
+      gpuModelsCache = models.length ? models : BUILTIN_GPU_MODELS.slice();
+    } catch (_) { gpuModelsCache = BUILTIN_GPU_MODELS.slice(); }
+    return gpuModelsCache;
+  }
+  function gpuModelName(key) {
+    if (!key) return '';
+    const m = (gpuModelsCache || BUILTIN_GPU_MODELS).find(x => x.key === key);
     return m ? m.name : key;
   }
 
@@ -163,17 +244,17 @@
     }
     const file = `${CPU_DIR}/cpuinfo_${key}`;
     await execCommand(`mkdir -p ${CPU_DIR}`);
-    await execCommand(`echo '${b64(body)}' | base64 -d > ${file}`);
+    await writeFileAtomic(file, body);
     try {
-      await execCommand(`chmod 0444 ${file}`);
-      await execCommand(`chcon u:object_r:system_file:s0 ${file}`);
+      await execCommand(`chmod 0444 '${shq(file)}'`);
+      await execCommand(`chcon u:object_r:system_file:s0 '${shq(file)}'`);
     } catch (e) { console.warn('cpu import chmod/chcon:', e); }
     const next = { models: models.concat([entry]) };
     const mf = `${CPU_DIR}/manifest.json`;
-    await execCommand(`echo '${b64(JSON.stringify(next, null, 2) + '\n')}' | base64 -d > ${mf}`);
+    await writeFileAtomic(mf, JSON.stringify(next, null, 2) + '\n');
     try {
-      await execCommand(`chmod 0644 ${mf}`);
-      await execCommand(`chcon u:object_r:system_file:s0 ${mf}`);
+      await execCommand(`chmod 0644 '${shq(mf)}'`);
+      await execCommand(`chcon u:object_r:system_file:s0 '${shq(mf)}'`);
     } catch (e) { console.warn('cpu manifest chmod/chcon:', e); }
     cpuModelsCache = next.models;
     return entry;
@@ -241,12 +322,18 @@
   async function loadAll() {
     let cfgText = '', listText = '';
     if (hasBridge()) {
-      try { cfgText  = await execCommand(`cat ${CONFIG_PATH}`); } catch (_) {}
-      try { listText = await execCommand(`cat ${LIST_PATH}`);   } catch (_) {}
+      const [c, l] = await Promise.all([
+        execCommand(`cat '${shq(CONFIG_PATH)}'`).catch(() => ''),
+        execCommand(`cat '${shq(LIST_PATH)}'`).catch(() => ''),
+      ]);
+      cfgText = c; listText = l;
     } else {
       // webroot/ is module/webroot/; the JSON lives one level up at module/COPG.json
-      cfgText  = await readFilePreview('../COPG.json');
-      listText = await readFilePreview('../list.json');
+      const [c, l] = await Promise.all([
+        readFilePreview('../COPG.json'),
+        readFilePreview('../list.json'),
+      ]);
+      cfgText = c; listText = l;
     }
     try { config = cfgText ? JSON.parse(cfgText) : {}; }
     catch (_) { config = {}; }
@@ -262,15 +349,19 @@
   function listDevices() {
     const out = [];
     for (const key of keyOrder) {
-      if (key.endsWith('_DEVICE') && config[key]) {
+      if (key.endsWith('_DEVICE') && config[key] && typeof config[key] === 'object') {
         const props   = config[key];
         const pkgKey  = pkgKeyOf(key);
         const games   = Array.isArray(config[pkgKey]) ? config[pkgKey] : [];
+        const isEmpty = Object.keys(props).length === 0;
+        const fallbackName = key.replace(/^PACKAGES_/, '').replace(/_DEVICE$/, '').replace(/_/g, ' ');
         out.push({
           key, pkgKey,
-          name:  props.DEVICE || key.replace('PACKAGES_', '').replace('_DEVICE', ''),
-          model: props.MODEL || 'Unknown',
+          name:  props.NAME || props.DEVICE || fallbackName,
+          deviceCode: props.DEVICE || '',
+          model: props.MODEL || (isEmpty ? '—' : 'Unknown'),
           brand: props.BRAND || '',
+          isEmpty,
           props,
           gameCount: games.length,
         });
@@ -288,6 +379,7 @@
       const c = clean(raw);
       if (seen.has(c)) return;
       seen.add(c);
+      const gm = gpuModelOf(raw);
       out.push({
         clean: c, raw, type, deviceKey: deviceKey || null,
         deviceName: deviceName || null,
@@ -297,6 +389,7 @@
         cow: hasTag(raw, 'cow'),
         aid: hasTag(raw, 'aid'),
         cpuModel: cpuModelOf(raw),
+        gpuModel: gm,
         dnd: hasTag(raw, 'dnd'),
         dab: hasTag(raw, 'dab'),
         kso: hasTag(raw, 'kso'),
@@ -310,7 +403,8 @@
     for (const key of keyOrder) {
       if (key.startsWith('PACKAGES_') && !key.endsWith('_DEVICE') && Array.isArray(config[key])) {
         const dk = `${key}_DEVICE`;
-        const dn = config[dk]?.DEVICE || key.replace('PACKAGES_', '');
+        const dp = config[dk];
+        const dn = (dp && (dp.NAME || dp.DEVICE)) || key.replace(/^PACKAGES_/, '').replace(/_/g, ' ');
         config[key].forEach(p => push(p, 'device', key, dn));
       }
     }
@@ -334,8 +428,8 @@
 
   function deviceNameExists(name, model, ignoreKey) {
     for (const [key, val] of Object.entries(config)) {
-      if (key.endsWith('_DEVICE') && key !== ignoreKey) {
-        if (val.DEVICE === name)  return { field: 'name' };
+      if (key.endsWith('_DEVICE') && key !== ignoreKey && val && typeof val === 'object') {
+        if ((val.NAME || val.DEVICE) === name) return { field: 'name' };
         if (model && val.MODEL === model) return { field: 'model' };
       }
     }
@@ -368,13 +462,16 @@
     const prev = (editingKey && config[editingKey] && typeof config[editingKey] === 'object')
       ? config[editingKey] : {};
     const data = { ...prev };
+    data.NAME = name;
     data.BRAND = brand;
-    data.DEVICE = name;
+    // Preserve existing DEVICE codename (e.g. NX769J) when editing a profile that distinguishes NAME vs DEVICE
+    data.DEVICE = (form.deviceCode && form.deviceCode.trim())
+      || (prev.NAME && prev.DEVICE ? prev.DEVICE : name);
     data.MANUFACTURER = (form.manufacturer || '').trim() || 'Unknown';
     data.MODEL = model;
     data.FINGERPRINT = (form.fingerprint || '').trim()
       || `${brand}/${model}/${model}:14/UP1A.231005.007/20230101:user/release-keys`;
-    data.PRODUCT = model;
+    data.PRODUCT = prev.PRODUCT && prev.NAME ? prev.PRODUCT : model;
     // Optional fields: set when present, delete when blank (so clearing a field
     // in the form actually removes it from the profile rather than going stale).
     const setOpt = (key, val) => { const v = (val || '').trim(); if (v) data[key] = v; else delete data[key]; };
@@ -438,6 +535,10 @@
     // Build the tagged package string. Spoof tags (with_cpu/blocked/cow) are device-only;
     // tweak tags (dnd/dab/kso/nolog) apply to device AND cpu_only (controller comfort toggles).
     // with_cpu (mount) and blocked (unmount) are mutually exclusive — with_cpu wins if both.
+    const KNOWN_TAGS = new Set(['with_cpu', 'blocked', 'cow', 'aid', 'dnd', 'dab', 'kso', 'nolog']);
+    const prevRaw = (editing && editing.raw) ? editing.raw : '';
+    const extraTags = tagsOf(prevRaw).filter(t => !KNOWN_TAGS.has(t) && t.indexOf('cpu=') !== 0 && t.indexOf('gpu=') !== 0);
+
     let finalPkg = cleanName;
     if (type === 'device') {
       // CPU spoof writes a single cpu=<key> tag (no redundant 'with_cpu'); the key
@@ -446,18 +547,24 @@
       // written anymore — only still PARSED for back-compat with old configs.
       if (form.with_cpu)       finalPkg = setCpuModel(finalPkg, form.cpuModel || 'sd8elite');
       else if (form.blocked)   finalPkg = addTag(finalPkg, 'blocked');
+      if (form.gpuModel)       finalPkg = setGpuModel(finalPkg, form.gpuModel);
       if (form.cow)            finalPkg = addTag(finalPkg, 'cow');
       if (form.aid)            finalPkg = addTag(finalPkg, 'aid');
     }
     // cpu_only entries always mount (they're the global cpu-only list), so they
     // carry a cpu=<key> too — the picker chooses which profile, default sd8elite.
-    if (type === 'cpu_only') finalPkg = setCpuModel(finalPkg, form.cpuModel || 'sd8elite');
+    if (type === 'cpu_only') {
+      finalPkg = setCpuModel(finalPkg, form.cpuModel || 'sd8elite');
+      if (form.gpuModel) finalPkg = setGpuModel(finalPkg, form.gpuModel);
+    }
     if (type === 'device' || type === 'cpu_only') {
       if (form.dnd)       finalPkg = addTag(finalPkg, 'dnd');
       if (form.dab)       finalPkg = addTag(finalPkg, 'dab');
       if (form.kso)       finalPkg = addTag(finalPkg, 'kso');
       if (form.nolog)     finalPkg = addTag(finalPkg, 'nolog');
     }
+    // Preserve any unknown/future custom tags that were already on this entry
+    extraTags.forEach(t => { finalPkg = addTag(finalPkg, t); });
 
     const oldClean   = editing ? editing.clean : null;
     const oldType    = editing ? editing.type : null;
@@ -543,12 +650,12 @@
     const cfgStr  = serializeConfig();
     const listStr = JSON.stringify(names, null, 2);
     if (!hasBridge()) { previewUnsaved = true; return { saved: false, preview: true }; }
-    await execCommand(`echo '${shq(cfgStr)}' > ${CONFIG_PATH}`);
-    await execCommand(`echo '${shq(listStr)}' > ${LIST_PATH}`);
+    await writeFileAtomic(CONFIG_PATH, cfgStr);
+    await writeFileAtomic(LIST_PATH, listStr);
     try {
-      await execCommand(`chmod 644 ${CONFIG_PATH} ${LIST_PATH}`);
-      await execCommand(`chcon u:object_r:system_file:s0 ${CONFIG_PATH}`);
-      await execCommand(`chcon u:object_r:system_file:s0 ${LIST_PATH}`);
+      await execCommand(`chmod 644 '${shq(CONFIG_PATH)}' '${shq(LIST_PATH)}'`);
+      await execCommand(`chcon u:object_r:system_file:s0 '${shq(CONFIG_PATH)}'`);
+      await execCommand(`chcon u:object_r:system_file:s0 '${shq(LIST_PATH)}'`);
     } catch (e) { console.warn('post-write chmod/chcon:', e); }
     return { saved: true };
   }
@@ -622,11 +729,11 @@
   async function backupConfig() {
     const snap = currentSnapshot();
     if (!hasBridge()) return { preview: true, ts: snap.ts, files: snap.files };  // UI → blob download
-    await execCommand(`mkdir -p ${BACKUP_DIR}`);
+    await execCommand(`mkdir -p '${shq(BACKUP_DIR)}'`);
     const written = [];
     for (const f of snap.files) {
       const path = `${BACKUP_DIR}/${f.name}`;
-      await execCommand(`echo '${shq(f.data)}' > ${path}`);
+      await writeFileAtomic(path, f.data);
       written.push({ name: f.name, path, kind: f.kind });
     }
     return { preview: false, ts: snap.ts, dir: BACKUP_DIR, files: written };
@@ -659,11 +766,49 @@
   }
 
   async function readApplyFile(name, forcedKind) {
-    const text = await execCommand(`cat ${BACKUP_DIR}/${name}`);
+    const full = `${BACKUP_DIR}/${name}`;
+    const text = await execCommand(`cat '${shq(full)}'`);
     const obj  = JSON.parse(text);                       // throws on malformed → caller catches
     const kind = forcedKind || detectKind(obj).kind;
     if (kind === 'config') applyConfigObject(obj); else applyNamesObject(obj);
     return kind;
+  }
+
+  /* Peek device/package counts inside a backup without modifying live state */
+  async function peekBackup(entry) {
+    if (!hasBridge()) return null;
+    const target = entry.configFile || entry.file;
+    if (!target) return null;
+    try {
+      const text = await execCommand(`cat '${shq(BACKUP_DIR + '/' + target)}'`);
+      const obj = JSON.parse(text);
+      if (!isPlainObject(obj)) return null;
+      const d = detectKind(obj);
+      if (d.kind === 'list') return { names: Object.keys(obj).length };
+      let devs = 0, pkgs = 0;
+      const seen = new Set();
+      const cpu = obj.cpu_spoof || {};
+      (cpu.blacklist || []).forEach(p => seen.add(clean(String(p))));
+      (cpu.cpu_only_packages || []).forEach(p => seen.add(clean(String(p))));
+      Object.keys(obj).forEach(k => {
+        if (k.endsWith('_DEVICE')) devs++;
+        else if (k.startsWith('PACKAGES_') && Array.isArray(obj[k])) {
+          obj[k].forEach(p => seen.add(clean(String(p))));
+        }
+      });
+      pkgs = seen.size;
+      return { devices: devs, packages: pkgs };
+    } catch (_) { return null; }
+  }
+
+  /* Delete a backup set from BACKUP_DIR */
+  async function deleteBackup(entry) {
+    if (!hasBridge() || !entry) return false;
+    const files = [entry.configFile, entry.listFile, entry.file].filter(Boolean);
+    if (!files.length) return false;
+    const quoted = files.map(f => `'${shq(BACKUP_DIR + '/' + f)}'`).join(' ');
+    await execCommand(`rm -f ${quoted}`);
+    return true;
   }
 
   // Restore an entry from listBackups(); re-saves through save().
@@ -721,24 +866,27 @@
   async function saveLog(text) {
     const name = `COPG-LOG-${stamp()}.txt`;
     if (!hasBridge()) return { preview: true, name, data: text };
-    await execCommand(`mkdir -p ${LOG_DIR}`);
+    await execCommand(`mkdir -p '${shq(LOG_DIR)}'`);
     const path = `${LOG_DIR}/${name}`;
-    await execCommand(`echo '${shq(text)}' > ${path}`);
-    try { await execCommand(`chmod 644 ${path}`); } catch (e) { console.warn('log chmod:', e); }
+    await writeFileAtomic(path, text);
+    try { await execCommand(`chmod 644 '${shq(path)}'`); } catch (e) { console.warn('log chmod:', e); }
     return { preview: false, name, path };
   }
 
   // "Sync from GitHub": pull the latest COPG.json + list.json from the repo and
   // adopt them. Both are fetched BEFORE anything is applied so a half-failed
-  // sync can't leave a mismatched config/list pair; then one save() persists.
+  // sync can't leave a mismatched config/list pair; auto-backup current config
+  // first so user edits can always be restored.
   async function syncFromGitHub() {
     if (!hasBridge()) return { saved: false, preview: true, synced: [] };
     const cfg = await fetchRemoteJson(SYNC_CONFIG_URL);   // throws → caller shows fail toast
     const lst = await fetchRemoteJson(SYNC_LIST_URL);
+    let autoBackup = null;
+    try { autoBackup = await backupConfig(); } catch (_) {}
     applyConfigObject(cfg);
     applyNamesObject(lst);
     const res = await save();
-    return { ...res, synced: ['config', 'list'] };
+    return { ...res, synced: ['config', 'list'], autoBackup };
   }
 
   /* ─── System info (real device data) ───────────────────────────────────
@@ -838,25 +986,46 @@
     return { variant: label, version: cleanVer(fieldOf(prop, 'version')), on: !off };
   }
 
-  async function getSystemInfo() {
-    if (sysCache) return sysCache;
+  const SYS_CACHE_KEY = 'copg-sys-cache-v1';
+  function readSysCache() {
+    try {
+      const raw = localStorage.getItem(SYS_CACHE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+  function writeSysCache(info) {
+    try { localStorage.setItem(SYS_CACHE_KEY, JSON.stringify(info)); } catch (_) {}
+  }
+
+  async function getSystemInfo(forceRefresh) {
+    if (sysCache && !forceRefresh) return sysCache;
     if (!hasBridge()) return null;                       // preview: keep placeholders
 
-    // Fire the independent reads together; each is a plain, single command.
-    const [props, kernel, modProp, apd, ksud, magisk, zNext, reZy] = await Promise.all([
+    // Phase 1: probe /data/adb and /data/adb/modules ONCE each to avoid spawning
+    // failing ksud/apd/magisk/zygisk forks (cuts startup shell forks dramatically).
+    const [props, kernel, modProp, adbList, modList, ctrlPid, moduleDisable] = await Promise.all([
       tryCmd('getprop'),
       tryCmd('uname -r'),
       tryCmd('cat /data/adb/modules/COPG/module.prop 2>/dev/null'),
-      detectRoot('APatch'),
-      detectRoot('KernelSU'),
-      detectRoot('Magisk'),
-      readZygisk('/data/adb/modules/zygisksu', 'Zygisk Next'),
-      readZygisk('/data/adb/modules/rezygisk', 'ReZygisk'),
+      tryCmd('ls -1 /data/adb 2>/dev/null'),
+      tryCmd('ls -1 /data/adb/modules 2>/dev/null'),
+      tryCmd('pidof controller 2>/dev/null'),
+      tryCmd('ls /data/adb/modules/COPG/disable 2>/dev/null'),
+    ]);
+
+    const adbSet = new Set(String(adbList).split('\n').map(s => s.trim()).filter(Boolean));
+    const modSet = new Set(String(modList).split('\n').map(s => s.trim()).filter(Boolean));
+
+    const [apd, ksud, magisk, zNext, reZy] = await Promise.all([
+      adbSet.has('apd') ? detectRoot('APatch') : Promise.resolve(null),
+      adbSet.has('ksud') ? detectRoot('KernelSU') : Promise.resolve(null),
+      adbSet.has('magisk') ? detectRoot('Magisk') : Promise.resolve(null),
+      modSet.has('zygisksu') ? readZygisk('/data/adb/modules/zygisksu', 'Zygisk Next') : Promise.resolve(null),
+      modSet.has('rezygisk') ? readZygisk('/data/adb/modules/rezygisk', 'ReZygisk') : Promise.resolve(null),
     ]);
 
     const android = propOf(props, 'ro.build.version.release');
     const sdk     = propOf(props, 'ro.build.version.sdk');
-    // ABI: prefer the full abilist (what the user asked for), first entry shown.
     const abilist = propOf(props, 'ro.product.cpu.abilist');
     const abi     = abilist || propOf(props, 'ro.product.cpu.abi');
 
@@ -865,13 +1034,14 @@
     const primary = roots[0] || null;
     const secondary = roots.filter(r => primary && r.name !== primary.name);
 
-    // Zygisk: prefer an active (enabled) variant over a disabled one. Name only.
+    // Zygisk: prefer an active (enabled) variant over a disabled one.
     const zygCandidates = [zNext, reZy].filter(Boolean);
     let zygisk = { variant: 'Not installed', version: '', on: false };
     if (zygCandidates.length) zygisk = zygCandidates.find(z => z.on) || zygCandidates[0];
     else if (primary && primary.name === 'Magisk') zygisk = { variant: 'Magisk Zygisk', version: '', on: true };
 
-    const moduleOff = (await tryCmd('ls /data/adb/modules/COPG/disable 2>/dev/null')).trim() !== '';
+    const moduleOff = moduleDisable.trim() !== '';
+    const controllerRunning = ctrlPid.trim() !== '';
 
     sysCache = {
       androidVer: android ? `${android}${sdk ? ` (API ${sdk})` : ''}` : '—',
@@ -882,10 +1052,8 @@
       roots, primary, secondary,
       rootEnv: primary ? primary.name : 'Unknown',
       rootVersion: primary ? primary.version : '',
-      // e.g. "KernelSU 3.2.4(32473)" — the root solution + its version
       rootVersionLabel: primary ? `${primary.name}${primary.version ? ' ' + primary.version : ''}` : '—',
       zygisk,
-      // "Zygisk Next (v1.2.2)" — variant name + version when known
       zygiskLabel: zygisk.version
         ? `${zygisk.variant} (${/^v/i.test(zygisk.version) ? zygisk.version : 'v' + zygisk.version})`
         : zygisk.variant,
@@ -894,7 +1062,9 @@
       author: fieldOf(modProp, 'author'),
       description: fieldOf(modProp, 'description'),
       moduleActive: !moduleOff,
+      controllerRunning,
     };
+    writeSysCache(sysCache);
     return sysCache;
   }
 
@@ -1146,22 +1316,23 @@
     const body = [
       '#!/system/bin/sh',
       'ICONS="' + ICON_DIR_ABS + '"',
+      'LOCK="/data/adb/modules/COPG/.icons_fetch.lock"',
       'UA="Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile"',
+      'if ! mkdir "$LOCK" 2>/dev/null; then',
+      '  exit 0',
+      'fi',
+      'trap "rmdir \\"$LOCK\\" 2>/dev/null" EXIT INT TERM',
       'mkdir -p "$ICONS"',
       'chcon u:object_r:system_file:s0 "$ICONS" 2>/dev/null',
       'for p in ' + list.join(' ') + '; do',
       '  f="$ICONS/$p.png"',
       '  [ -s "$f" ] && continue',
-      // 1) Google Play — square play-lh icon (best quality when present)
       '  u=$(curl -sL --compressed --max-time 10 "https://play.google.com/store/apps/details?id=$p&hl=en" 2>/dev/null | grep -o "https://play-lh.googleusercontent.com/[^\\"=]*" | head -1)',
       '  [ -n "$u" ] && curl -sL --compressed --max-time 10 "${u}=s128" -o "$f" 2>/dev/null',
-      // 2) APKPure — package-keyed (-/<pkg> resolves the slug); the page\'s first
-      //    app-icon-img is the real square icon. Needs a browser UA (else 403).
       '  if [ ! -s "$f" ]; then',
       '    a=$(curl -sL --compressed --max-time 12 -A "$UA" "https://apkpure.net/-/$p" 2>/dev/null | grep -o "app-icon-img\\"[^>]*src=\\"https://image.winudf.com/[^\\"]*\\"" | head -1 | sed "s/.*src=\\"//; s/\\"$//; s/&amp;/\\&/g")',
       '    [ -n "$a" ] && curl -sL --compressed --max-time 12 -A "$UA" "$a" -o "$f" 2>/dev/null',
       '  fi',
-      // 3) F-Droid — open-source apps not on Play
       '  if [ ! -s "$f" ]; then',
       '    v=$(curl -sL --compressed --max-time 10 "https://f-droid.org/en/packages/$p/" 2>/dev/null | grep -o "https://f-droid.org/repo/[^\\"]*\\.\\(png\\|webp\\)" | head -1)',
       '    [ -n "$v" ] && curl -sL --compressed --max-time 10 "$v" -o "$f" 2>/dev/null',
@@ -1172,7 +1343,7 @@
       '',
     ].join('\n');
     try {
-      await execCommand(`echo '${b64(body)}' | base64 -d > ${ICON_SCRIPT}`);
+      await writeFileAtomic(ICON_SCRIPT, body);
       // launch detached: the worker runs in the background, this returns at once
       await execCommand(`sh -c 'nohup sh ${ICON_SCRIPT} >/dev/null 2>&1 &'`);
       return true;
@@ -1210,9 +1381,9 @@
     // persistence
     save, exportText,
     // backup / restore
-    backupConfig, listBackups, restoreBackup, restoreFromText, inspectBackup, syncFromGitHub, saveLog,
+    backupConfig, listBackups, peekBackup, deleteBackup, restoreBackup, restoreFromText, inspectBackup, syncFromGitHub, saveLog,
     // system / device-environment info
-    getSystemInfo, setFullscreen,
+    getSystemInfo, readSysCache, setFullscreen,
     // installed apps + icons (KSU API with pm fallback)
     getInstalledPackages, getSystemPackages, isInstalled, getAppLabel, listInstalledApps, enrichApps,
     fetchPlayIconUrl, fetchFdroidIconUrl, fetchAppIconUrl, batchFetchIcons, clearIconCache,
@@ -1220,6 +1391,7 @@
     clean, tagsOf, hasTag, deviceKeyFromName, pkgKeyOf,
     sdkFromAndroid, androidFromSdk, deriveAndroidId,
     cpuModelOf, setCpuModel, getCpuModels, cpuModelName, importCpuModel,
+    gpuModelOf, setGpuModel, getGpuModels, gpuModelName,
     // flags / raw access
     get config()    { return config; },
     get keyOrder()  { return keyOrder; },

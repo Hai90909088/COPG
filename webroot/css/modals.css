@@ -34,6 +34,7 @@
 .chip--cpu     { background:rgba(167,139,250,.14); border-color:rgba(167,139,250,.3);  color:var(--accent-secondary); }
 .chip--blocked { background:rgba(248,113,113,.12); border-color:rgba(248,113,113,.3);  color:var(--accent-danger); }
 .chip--withcpu { background:rgba(103,232,249,.12); border-color:rgba(103,232,249,.3);  color:var(--accent-glow); }
+.chip--gpu     { background:rgba(244,114,182,.12); border-color:rgba(244,114,182,.32); color:#F472B6; }
 .chip--cow     { background:rgba(52,211,153,.14);  border-color:rgba(52,211,153,.35);  color:#34D399; }
 /* tweak chips — one muted neutral style so the 4 comfort tags group quietly
    under the louder spoof chips */
@@ -541,6 +542,20 @@
 .backup-row__title { font-size:.85rem; font-weight:600; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .backup-row__sub   { font-size:.68rem; color:var(--text-tertiary); font-family:var(--font-mono); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .backup-row__go    { flex-shrink:0; color:var(--accent-primary); display:grid; place-items:center; }
+.backup-row-wrap {
+  display:flex; align-items:stretch; gap:6px; margin-bottom:8px;
+}
+.backup-row-wrap .backup-row { flex:1; min-width:0; margin-bottom:0; }
+.backup-row__del {
+  flex-shrink:0; width:40px; border-radius:var(--radius-md);
+  background:transparent; border:1px solid var(--glass-border);
+  color:var(--text-tertiary); display:grid; place-items:center;
+  cursor:pointer; outline:none; appearance:none; -webkit-appearance:none;
+  transition:background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.backup-row__del:active { transform:scale(.93); }
+.backup-row__del:hover  { color:var(--accent-danger); border-color:rgba(248,113,113,.3); background:rgba(248,113,113,.1); }
+.backup-row__del svg { width:16px; height:16px; }
 .backup-row__go svg { width:18px; height:18px; }
 .backup-row--browse { border-style:dashed; }
 .backup-row--browse .backup-row__icon { background:rgba(129,140,248,.10); border-color:rgba(129,140,248,.24); color:var(--accent-primary); }

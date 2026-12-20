@@ -80,6 +80,8 @@
      them (no extra bridge polling). ── */
   const WATCH = new Map();        // pkg -> { el, label } rows on SVG awaiting a file
   const PENDING = new Set();      // pkgs queued for the next batch
+  const DEFERRED = new Set();     // elements waiting for Library page to become visible
+  let retryTimers = [];
   let batchTimer = null;
   const RETRY_AT = [5000, 13000, 25000, 42000, 65000];  // ms after a batch fires
 
@@ -96,7 +98,12 @@
     const pkgs = [...PENDING]; PENDING.clear();
     if (!pkgs.length || !bridgeReady()) return;
     COPG.batchFetchIcons(pkgs);                  // fire-and-forget, returns fast
-    RETRY_AT.forEach(t => setTimeout(retryWatchers, t));
+    clearRetryTimers();
+    RETRY_AT.forEach(t => retryTimers.push(setTimeout(retryWatchers, t)));
+  }
+  function clearRetryTimers() {
+    retryTimers.forEach(id => clearTimeout(id));
+    retryTimers = [];
   }
   function retryWatchers() {
     if (!WATCH.size) return;
@@ -159,16 +166,32 @@
     el.dataset.label = label || '';
     // instant inline-SVG placeholder so layout never flashes empty
     if (!el.firstChild) paintSVG(el, pkg, label);
+    // Avoid spawning icon checks/batches while Library page is hidden during cold boot
+    if (w.State && State.activePage !== 'library' && el.closest && el.closest('#pageLibrary')) {
+      DEFERRED.add(el);
+      return;
+    }
     ensureObserver().observe(el);
+  }
+
+  function flushDeferred() {
+    if (!DEFERRED.size) return;
+    const obs = ensureObserver();
+    DEFERRED.forEach(el => {
+      if (el && el.isConnected) obs.observe(el);
+    });
+    DEFERRED.clear();
   }
 
   /* Wipe cached files + in-memory state so every icon re-downloads fresh.
      Caller repaints the library afterwards (re-runs Icons.load on new rows). */
   async function refresh() {
-    WATCH.clear(); PENDING.clear(); clearTimeout(batchTimer);
+    WATCH.clear(); PENDING.clear(); DEFERRED.clear();
+    clearTimeout(batchTimer);
+    clearRetryTimers();
     BUST = Date.now();   // cache-bust all subsequent local-file loads
     if (w.COPG && COPG.clearIconCache) { try { await COPG.clearIconCache(); } catch (_) {} }
   }
 
-  w.Icons = { load, genSVGMarkup, refresh };
+  w.Icons = { load, genSVGMarkup, refresh, flushDeferred };
 })(window);

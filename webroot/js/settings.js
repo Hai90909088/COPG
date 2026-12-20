@@ -50,7 +50,10 @@ if (fsToggle) {
    switch are left to the native checkbox so we don't double-toggle).
    `console.warn` is captured by the in-app Console UNGATED (visible even with
    Debug Logs off), so these lines are an always-on debugging trail. */
-function toggleReport(msg) { try { console.warn('[toggle] ' + msg); } catch (_) {} }
+function toggleReport(msg) {
+  if (!(window.State && State.debugLogs)) return;
+  try { console.log('[toggle] ' + msg); } catch (_) {}
+}
 
 $$('.setting-row--toggle').forEach(row => {
   row.addEventListener('click', e => {
@@ -62,7 +65,7 @@ $$('.setting-row--toggle').forEach(row => {
   });
 });
 
-// One ungated line per actual toggle change (visible even with Debug Logs off).
+// Log toggle changes when Debug Logs is ON.
 document.addEventListener('change', e => {
   const cb = e.target;
   if (cb && cb.matches && cb.matches('.toggle input[type="checkbox"]'))

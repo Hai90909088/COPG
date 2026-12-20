@@ -145,6 +145,12 @@
               <span class="field__picker-text" id="pfCpuModelText" data-i18n="pkg_cpu_default">Qualcomm Snapdragon 8 Elite</span>
               <svg class="field__picker-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             </button></div>
+          <div class="trow-sub" id="pfGpuRow" style="display:none">
+            <span class="trow-sub__label" data-i18n="pkg_gpu_model">GPU Model</span>
+            <button type="button" class="field__input field__picker" id="pfGpuModel" data-i18n-attr="aria-label:pkg_gpu_model" aria-label="GPU Model">
+              <span class="field__picker-text is-placeholder" id="pfGpuModelText" data-i18n="pkg_gpu_none">Real GPU (None)</span>
+              <svg class="field__picker-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button></div>
           <label class="trow" id="pfBlockRow">
             <span class="trow__label"><span data-i18n="pkg_t_block">Block CPU</span>
               <span class="trow__info" role="button" tabindex="0" data-info="block" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span></span>
@@ -324,7 +330,7 @@
 
     if (deviceKey) {
       const d = COPG.config[deviceKey] || {};
-      $m('#dfName').value = d.DEVICE || '';
+      $m('#dfName').value = d.NAME || d.DEVICE || '';
       $m('#dfBrand').value = d.BRAND || '';
       $m('#dfModel').value = d.MODEL || '';
       $m('#dfManufacturer').value = d.MANUFACTURER || '';
@@ -549,16 +555,39 @@
     btn.dataset.cpuKey = key || '';
     $m('#pfCpuModelText').textContent = (key && COPG.cpuModelName(key)) || I18N.t('pkg_cpu_default');
   }
+  function setGpuSelection(key) {
+    const btn = $m('#pfGpuModel'), txt = $m('#pfGpuModelText');
+    if (!btn || !txt) return;
+    btn.dataset.gpuKey = key || '';
+    if (key) {
+      txt.textContent = (COPG.gpuModelName && COPG.gpuModelName(key)) || key;
+      txt.classList.remove('is-placeholder');
+      txt.removeAttribute('data-i18n');
+    } else {
+      txt.textContent = I18N.t('pkg_gpu_none');
+      txt.classList.add('is-placeholder');
+      txt.dataset.i18n = 'pkg_gpu_none';
+    }
+  }
   function syncCpuPick() {
-    const row = $m('#pfCpuRow'); if (!row) return;
+    const row = $m('#pfCpuRow');
+    const gpuRow = $m('#pfGpuRow');
     const t = currentType();
-    // device → only when CPU spoof is toggled on; cpu_only → always (it always mounts).
-    const show = (t === 'device' && $m('#pfWithCpu').checked) || t === 'cpu_only';
-    row.style.display = show ? '' : 'none';
+    if (row) {
+      const show = (t === 'device' && $m('#pfWithCpu').checked) || t === 'cpu_only';
+      row.style.display = show ? '' : 'none';
+    }
+    if (gpuRow) {
+      gpuRow.style.display = (t === 'device' || t === 'cpu_only') ? '' : 'none';
+    }
   }
   $m('#pfCpuModel').addEventListener('click', () => {
     if (!w.CpuPicker) return;
     CpuPicker.open($m('#pfCpuModel').dataset.cpuKey || '', sel => setCpuSelection(sel.key));
+  });
+  $m('#pfGpuModel').addEventListener('click', () => {
+    if (!w.GpuPicker) return;
+    GpuPicker.open($m('#pfGpuModel').dataset.gpuKey || '', sel => setGpuSelection(sel.key));
   });
 
   // COW Prop Spoof is stealth (per-process copy-on-write prop edit, module
@@ -610,7 +639,7 @@
     const form = $m('#packageForm');
     clearErrors(form);
     $m('#pfError').hidden = true;
-    editingPkg = pkg ? { clean: pkg.clean, type: pkg.type, deviceKey: pkg.deviceKey } : null;
+    editingPkg = pkg ? { clean: pkg.clean, raw: pkg.raw, type: pkg.type, deviceKey: pkg.deviceKey } : null;
     $m('#packageModalTitle').textContent = I18N.t(pkg ? 'pkg_edit_title' : 'pkg_add_title');
 
     if (pkg) {
@@ -627,13 +656,16 @@
       $m('#pfKso').checked      = !!pkg.kso;
       $m('#pfNolog').checked    = !!pkg.nolog;
       setCpuSelection(pkg.cpuModel || '');
+      setGpuSelection(pkg.gpuModel || '');
     } else {
       form.reset();
       setType('device');
       populateDeviceSelect(null);
       setCpuSelection('');
+      setGpuSelection('');
     }
     if (COPG.getCpuModels) COPG.getCpuModels();  // warm the model-name cache for display
+    if (COPG.getGpuModels) COPG.getGpuModels();
     syncAidAvail();                             // final gate after checkboxes are set
     syncCpuPick();
     openModal('packageModal');
@@ -673,6 +705,7 @@
       cow: $m('#pfCow').checked,
       aid: $m('#pfAid').checked,
       cpuModel: $m('#pfCpuModel').dataset.cpuKey || '',   // upsertPackage gates by type/with_cpu
+      gpuModel: $m('#pfGpuModel').dataset.gpuKey || '',
       dnd: $m('#pfDnd').checked,
       dab: $m('#pfDab').checked,
       kso: $m('#pfKso').checked,

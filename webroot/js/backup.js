@@ -39,6 +39,8 @@
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><polyline points="3 4 3 9 8 9"/></svg>`;
   const SVG_X =
     `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+  const SVG_TRASH =
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
   /* config = device/grid · names = tag+text — used in the import type chooser */
   const SVG_CONFIG =
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2" fill="currentColor" stroke="none"/></svg>`;
@@ -171,6 +173,9 @@
       const res = await COPG.syncFromGitHub();
       repaintLibrary();
       showToast(I18N.t('toast_sync_ok'));
+      if (res.autoBackup && !res.autoBackup.preview) {
+        log('Auto-backup saved before sync: ' + (res.autoBackup.files || []).map(f => f.name).join(', '), 'info');
+      }
       log('Synced ' + ((res.synced || []).join(' + ') || '—') + ' from GitHub.', 'success');
       closeAllSheets();
     } catch (err) {
@@ -219,6 +224,8 @@
   }
 
   function buildEntryRow(entry) {
+    const wrap = document.createElement('div');
+    wrap.className = 'backup-row-wrap';
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'backup-row';
@@ -232,9 +239,57 @@
       `<span class="backup-row__text"><span class="backup-row__title"></span><span class="backup-row__sub"></span></span>` +
       `<span class="backup-row__go">${SVG_RESTORE}</span>`;
     row.querySelector('.backup-row__title').textContent = title;
-    row.querySelector('.backup-row__sub').textContent   = parts.join(' · ');
+    const subEl = row.querySelector('.backup-row__sub');
+    subEl.textContent = parts.join(' · ');
     row.addEventListener('click', () => confirmRestore(entry, title));
-    return row;
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'backup-row__del';
+    delBtn.setAttribute('aria-label', I18N.t('act_delete'));
+    delBtn.innerHTML = SVG_TRASH;
+    delBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      confirmDeleteBackup(entry, title, wrap);
+    });
+
+    wrap.appendChild(row);
+    wrap.appendChild(delBtn);
+
+    if (COPG.peekBackup) {
+      COPG.peekBackup(entry).then(info => {
+        if (!info || !wrap.isConnected) return;
+        const extra = info.names != null
+          ? `${info.names} ${I18N.t('backup_names_count')}`
+          : `${info.devices} ${I18N.t('stat_devices')} · ${info.packages} ${I18N.t('stat_packages')}`;
+        subEl.textContent = `${parts.join(' · ')} · ${extra}`;
+      }).catch(() => {});
+    }
+    return wrap;
+  }
+
+  function confirmDeleteBackup(entry, title, el) {
+    const run = async () => {
+      try {
+        await COPG.deleteBackup(entry);
+        el.remove();
+        const listEl = $b('#backupList');
+        if (listEl && !listEl.querySelector('.backup-row-wrap')) {
+          const empty = document.createElement('div');
+          empty.className = 'backup-empty';
+          empty.textContent = I18N.t('backup_empty');
+          listEl.insertBefore(empty, listEl.firstChild);
+        }
+        showToast(I18N.t('toast_backup_deleted'));
+        log('Backup deleted: ' + title, 'info');
+      } catch (err) {
+        showToast(I18N.t('toast_backup_delete_fail'));
+        log('Delete backup failed — ' + err, 'error');
+      }
+    };
+    if (w.Modals && Modals.confirmDelete) {
+      Modals.confirmDelete(I18N.t('backup_del_title'), title, run);
+    } else run();
   }
 
   function buildFileRow() {

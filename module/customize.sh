@@ -178,7 +178,7 @@ cleanup_unused_architectures() {
     ui_print " ✓ Kept: ARM64 + ARM32"
   fi
 
-  # Remove all controller source files (we only need 'controller')
+  # Remove any leftover controller source binaries (only 'controller' is needed)
   rm -f "$MODPATH/controller_arm64" "$MODPATH/controller_armv7" "$MODPATH/controller_x86_64" 2>/dev/null
 }
 
@@ -193,12 +193,12 @@ if ! $BOOTMODE; then
   print_failure_and_exit "initial"
 fi
 
-if [ "$API" -lt 26 ]; then
+if [ "$API" -lt 28 ]; then
   print_box_start
   ui_print "      ✦ Installation Error ✦     "
   print_empty_line
   ui_print " ✗ Android Version Too Old!      "
-  ui_print " ➤ Requires Android 9.0+         "
+  ui_print " ➤ Requires Android 9.0+ (API 28)"
   print_failure_and_exit "initial"
 fi
 
@@ -313,6 +313,15 @@ fi
       done
       for file in "$MODPATH/CPU/"*; do
         [ -f "$file" ] && chcon u:object_r:system_file:s0 "$file" 2>/dev/null
+      done
+    fi
+
+    if [ -d "$MODPATH/GPU" ]; then
+      for file in "$MODPATH/GPU/"*; do
+        if [ -f "$file" ]; then
+          chmod 0644 "$file" 2>/dev/null
+          chcon u:object_r:system_file:s0 "$file" 2>/dev/null
+        fi
       done
     fi
     

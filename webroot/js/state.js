@@ -25,6 +25,7 @@ const State = {
     rootVersionLabel: '—',
     rootVersion: '',
     kernel:     '—',
+    controllerRunning: null,
     version:    '',
     versionCode: '',
     author:     '—',

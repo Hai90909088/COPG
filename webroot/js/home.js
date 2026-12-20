@@ -38,9 +38,34 @@ function updateStats() {
   if (pkgEl) pkgEl.textContent = pkgCount;
 }
 
+/* Stat cards jump directly to Library → Devices / Packages */
+$$('.stat-card').forEach(card => {
+  card.setAttribute('role', 'button');
+  card.setAttribute('tabindex', '0');
+  const go = () => {
+    const tab = card.dataset.card === 'packages' ? 'packages' : 'devices';
+    if (typeof navigateTo === 'function') navigateTo('library');
+    if (typeof switchLibTab === 'function') switchLibTab(tab);
+  };
+  card.addEventListener('click', go);
+  card.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
+  });
+});
+
 /* ─── System Info ─── */
 function populateSysInfo() {
   const si = State.sysInfo;
+  const ctrlEl = document.getElementById('controllerVal');
+  if (ctrlEl) {
+    if (typeof si.controllerRunning === 'boolean') {
+      ctrlEl.textContent = I18N.t(si.controllerRunning ? 'ctrl_running' : 'ctrl_stopped');
+      ctrlEl.style.color = si.controllerRunning ? 'var(--accent-success)' : 'var(--accent-danger)';
+    } else {
+      ctrlEl.textContent = '—';
+      ctrlEl.style.color = '';
+    }
+  }
   const map = {
     androidVer: si.androidVer,
     abiVal:     si.abi,
@@ -64,29 +89,8 @@ $('#consoleCard')?.addEventListener('keydown', e => {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openConsole(); }
 });
 
-/* ─── Entrance animation ─── */
-function runEntranceAnim() {
-  const items = [
-    document.querySelector('.hero'),
-    document.querySelector('.stats-grid'),
-    document.querySelector('.sys-card'),
-    document.querySelector('.console-card'),
-  ].filter(Boolean);
-
-  items.forEach((elem, i) => {
-    elem.style.opacity = '0';
-    elem.style.transform = 'translateY(16px)';
-    elem.style.transition = 'opacity 400ms ease, transform 400ms cubic-bezier(0.34,1.56,0.64,1)';
-    setTimeout(() => {
-      elem.style.opacity = '';
-      elem.style.transform = '';
-      setTimeout(() => { elem.style.opacity=''; elem.style.transform=''; elem.style.transition=''; }, 450);
-    }, 80 + i * 70);
-  });
-}
-
-/* ─── Init ─── */
+/* ─── Init (render immediately — no opacity:0 delay holding back first paint) ─── */
 updateHeroStatus();
 updateStats();
 populateSysInfo();
-runEntranceAnim();
+

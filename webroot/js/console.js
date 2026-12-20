@@ -12,7 +12,9 @@
 (function (w) {
   const MAX = 800;                 // cap buffered + rendered lines
   const buffer = [];               // { t, type, msg }
-  let logcatOn = false, logcatBusy = false, logcatTimer = null;
+  const history = [];              // command history (ArrowUp/Down)
+  let histIdx = -1;
+  let logcatOn = false, logcatBusy = false, logcatTimer = null, logcatCursor = '';
   let greeted = false;
 
   /* ─── Inject the console sheet (same bottom-sheet family as modals) ─── */
@@ -141,9 +143,27 @@
         || /\bcat\b[^|;&]*(\/dev\/|\/proc\/kmsg)/.test(cmd);             // cat of a stream
   }
 
+  function execWithTimeout(cmd, ms) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) { done = true; reject(new Error(`Timed out after ${Math.round(ms / 1000)}s`)); }
+      }, ms);
+      COPG.execCommand(cmd).then(
+        v => { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+        e => { if (!done) { done = true; clearTimeout(timer); reject(e); } }
+      );
+    });
+  }
+
   async function runCmd(cmd) {
     cmd = (cmd || '').trim();
     if (!cmd) return;
+    if (!history.length || history[history.length - 1] !== cmd) {
+      history.push(cmd);
+      if (history.length > 50) history.shift();
+    }
+    histIdx = history.length;
     add('$ ' + cmd, 'cmd');
     if (isInfinite(cmd)) {
       add('That command never exits and would hang the bridge. Add a count / `-d` / file redirect so it terminates.', 'warning');
@@ -153,27 +173,38 @@
     if (run !== cmd) add('↪ ran as: ' + run + '   (bare logcat streams forever — added -d)', 'warning');
     if (!w.COPG || !COPG.hasBridge()) { add('No bridge — shell commands run on-device only.', 'warning'); return; }
     try {
-      const o = await COPG.execCommand(run);
+      const o = await execWithTimeout(run, 15000);
       add(o && o.trim() ? o.replace(/\s+$/, '') : '(no output)', 'out');
     } catch (err) { add(String(err), 'error'); }
   }
 
-  /* ─── Logcat tail (module tag) ─── */
+  /* ─── Logcat tail (module tag — non-destructive cursor, never clears system buffer) ─── */
   function setLogcatUI() {
     const btn = byId('conLogcat');
     if (btn) btn.classList.toggle('active', logcatOn);
+  }
+  function formatLogcatCursor(d) {
+    const p = (n, l) => String(n).padStart(l || 2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
   }
   async function pollLogcat() {
     if (!logcatOn || logcatBusy) return;
     logcatBusy = true;
     try {
-      const o = await COPG.execCommand('logcat -d -s COPGModule 2>/dev/null; logcat -c 2>/dev/null; true');
+      const since = logcatCursor || formatLogcatCursor(new Date(Date.now() - 2000));
+      const cmd = `logcat -d -v threadtime -s COPGModule -T '${since}' 2>/dev/null`;
+      const o = await execWithTimeout(cmd, 8000);
+      let latest = logcatCursor;
       if (o) o.split('\n').forEach(line => {
         line = line.trim();
         if (!line || line.indexOf('--------- beginning') === 0) return;
+        const m = line.match(/^(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3})/);
+        if (m && m[1] > latest) latest = m[1];
+        if (m && logcatCursor && m[1] <= logcatCursor) return;
         const t = /\sE\s|\bERROR\b/.test(line) ? 'error' : (/\sW\s|\bWARN\b/.test(line) ? 'warning' : 'info');
         add(line, t);
       });
+      if (latest) logcatCursor = latest;
     } catch (err) { add('logcat: ' + err, 'error'); }
     finally { logcatBusy = false; }
   }
@@ -181,8 +212,8 @@
     if (logcatOn) return;
     if (!w.COPG || !COPG.hasBridge()) { add('No bridge — logcat runs on-device only.', 'warning'); return; }
     logcatOn = true; setLogcatUI();
-    add('● logcat started — tag: COPGModule (open the target app to see hooks)', 'success');
-    COPG.execCommand('logcat -c').catch(() => {});
+    logcatCursor = formatLogcatCursor(new Date());
+    add('● logcat started — tag: COPGModule (non-destructive; system logs preserved)', 'success');
     logcatTimer = setInterval(pollLogcat, 1500);
   }
   function stopLogcat() {
@@ -259,6 +290,20 @@
     const cmd = input.value;
     input.value = '';
     runCmd(cmd);
+  });
+  // command history with ArrowUp / ArrowDown
+  byId('consoleCmd').addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp') {
+      if (!history.length) return;
+      e.preventDefault();
+      if (histIdx > 0) histIdx--;
+      byId('consoleCmd').value = history[histIdx] || '';
+    } else if (e.key === 'ArrowDown') {
+      if (!history.length) return;
+      e.preventDefault();
+      if (histIdx < history.length - 1) { histIdx++; byId('consoleCmd').value = history[histIdx] || ''; }
+      else { histIdx = history.length; byId('consoleCmd').value = ''; }
+    }
   });
   // keep the command input above the on-screen keyboard
   byId('consoleCmd').addEventListener('focus', () => {

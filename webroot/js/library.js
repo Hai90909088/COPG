@@ -24,6 +24,9 @@ function switchLibTab(tabKey) {
     const isActive = p.id === (tabKey === 'devices' ? 'libDevices' : 'libPackages');
     p.classList.toggle('active', isActive);
   });
+  if (tabKey === 'packages' && window.Icons && typeof Icons.flushDeferred === 'function') {
+    requestAnimationFrame(() => Icons.flushDeferred());
+  }
 }
 
 $$('.inner-tab').forEach(tab => {
@@ -78,6 +81,8 @@ function pkgMatchesFilter(p) {
     case 'installed': return set.has(p.clean);
     case 'blocked':   return p.type === 'blocked' || p.blocked;
     case 'cpu_only':  return p.type === 'cpu_only';
+    case 'with_cpu':  return !!p.with_cpu;
+    case 'gpu':       return !!p.gpuModel;
     default:          return true;
   }
 }
@@ -99,10 +104,10 @@ function renderDevices() {
   list.innerHTML = '';
   if (!rows.length) { list.appendChild(libEmpty('empty_devices')); return; }
 
-  rows.forEach((dev, i) => {
+  const frag = document.createDocumentFragment();
+  rows.forEach((dev) => {
     const card = document.createElement('div');
     card.className = 'device-card';
-    card.style.animationDelay = `${Math.min(i * 45, 400)}ms`;
     card.innerHTML = `
       <div class="device-card__avatar">${SVG_PHONE}</div>
       <div class="device-card__info">
@@ -114,8 +119,9 @@ function renderDevices() {
         <button class="card-btn card-btn--delete" aria-label="${I18N.t('act_delete')}">${SVG_TRASH}</button>
       </div>`;
     card.querySelector('.device-card__name').textContent = dev.name;
-    card.querySelector('.device-card__meta').textContent =
-      `${I18N.t('dev_model')}: ${dev.model} · ${dev.gameCount} ${I18N.t('dev_apps')}`;
+    card.querySelector('.device-card__meta').textContent = dev.isEmpty
+      ? `${dev.gameCount} ${I18N.t('dev_apps')}`
+      : `${I18N.t('dev_model')}: ${dev.model} · ${dev.gameCount} ${I18N.t('dev_apps')}`;
 
     card.querySelector('.card-btn--edit').addEventListener('click', e => {
       e.stopPropagation(); spawnRipple(e, card); Modals.openDevice(dev.key);
@@ -129,8 +135,9 @@ function renderDevices() {
       );
     });
     card.addEventListener('click', e => { spawnRipple(e, card); Modals.openDevice(dev.key); });
-    list.appendChild(card);
+    frag.appendChild(card);
   });
+  list.appendChild(frag);
 }
 
 /* ─── Render Packages ─── */
@@ -150,10 +157,10 @@ function renderPackages() {
   list.innerHTML = '';
   if (!rows.length) { list.appendChild(libEmpty('empty_packages')); return; }
 
-  rows.forEach((pkg, i) => {
+  const frag = document.createDocumentFragment();
+  rows.forEach((pkg) => {
     const card = document.createElement('div');
     card.className = 'package-card';
-    card.style.animationDelay = `${Math.min(i * 30, 400)}ms`;
     card.innerHTML = `
       <div class="package-card__icon" data-icon></div>
       <div class="package-card__info">
@@ -182,6 +189,7 @@ function renderPackages() {
     // chips: tags + installed (type now shown above the name, not as a chip)
     const chips = card.querySelector('.package-card__chips');
     if (pkg.with_cpu)    chips.appendChild(chip('chip--withcpu', pkg.cpuModel ? COPG.cpuModelName(pkg.cpuModel) : I18N.t('tag_withcpu')));
+    if (pkg.gpuModel)    chips.appendChild(chip('chip--gpu', (COPG.gpuModelName ? COPG.gpuModelName(pkg.gpuModel) : pkg.gpuModel)));
     if (pkg.blocked)     chips.appendChild(chip('chip--blocked', I18N.t('tag_block')));
     if (pkg.cow)         chips.appendChild(chip('chip--cow', I18N.t('tag_cow')));
     // tweak tags — muted shared style so they read as a group, not as loud as spoof chips
@@ -191,7 +199,7 @@ function renderPackages() {
     if (pkg.nolog)       chips.appendChild(chip('chip--tweak', I18N.t('tag_nolog')));
     if (set.has(pkg.clean)) chips.appendChild(chip('chip--installed', I18N.t('badge_installed')));
 
-    // lazy icon
+    // lazy icon (deferred automatically while Library is hidden during cold boot)
     if (window.Icons) Icons.load(card.querySelector('[data-icon]'), pkg.clean, pkg.name);
 
     card.querySelector('.card-btn--edit').addEventListener('click', e => {
@@ -206,8 +214,9 @@ function renderPackages() {
       );
     });
     card.addEventListener('click', e => { spawnRipple(e, card); Modals.openPackage(pkg); });
-    list.appendChild(card);
+    frag.appendChild(card);
   });
+  list.appendChild(frag);
 }
 
 /* ─── Persist + refresh both lists + banner ─── */
@@ -310,6 +319,8 @@ function buildControls() {
         <div class="lib-filters">
           <button class="fchip active" data-filter="all" data-i18n="filter_all">All</button>
           <button class="fchip" data-filter="installed" data-i18n="filter_installed">Installed</button>
+          <button class="fchip" data-filter="with_cpu" data-i18n="filter_with_cpu">With CPU</button>
+          <button class="fchip" data-filter="gpu" data-i18n="filter_gpu">GPU</button>
           <button class="fchip" data-filter="blocked" data-i18n="filter_blocked">Blocked</button>
           <button class="fchip" data-filter="cpu_only" data-i18n="filter_cpu_only">CPU</button>
         </div>`);
@@ -356,16 +367,24 @@ function wireSwipe() {
 $('#addDeviceBtn')?.addEventListener('click', e => { spawnRipple(e, e.currentTarget); Modals.openDevice(null); });
 $('#addPackageBtn')?.addEventListener('click', e => { spawnRipple(e, e.currentTarget); Modals.openPackage(null); });
 
-/* ─── Search inputs ─── */
-$('#deviceSearch')?.addEventListener('input', e => { LibQuery.devices = e.target.value; renderDevices(); });
-$('#packageSearch')?.addEventListener('input', e => { LibQuery.packages = e.target.value; renderPackages(); });
+/* ─── Search inputs (debounced to prevent main-thread thrash while typing) ─── */
+let _devSearchTimer = null, _pkgSearchTimer = null;
+$('#deviceSearch')?.addEventListener('input', e => {
+  LibQuery.devices = e.target.value;
+  clearTimeout(_devSearchTimer);
+  _devSearchTimer = setTimeout(renderDevices, 120);
+});
+$('#packageSearch')?.addEventListener('input', e => {
+  LibQuery.packages = e.target.value;
+  clearTimeout(_pkgSearchTimer);
+  _pkgSearchTimer = setTimeout(renderPackages, 120);
+});
 
 /* expose refresh so modals can call after saving */
 window.LibRefresh = persistAndRefresh;
 
-/* initial setup + paint */
+/* initial setup (data paint happens in boot.js once COPG.loadAll resolves) */
 buildControls();
 wireSwipe();
-renderDevices();
-renderPackages();
 updatePreviewBanner();
+
