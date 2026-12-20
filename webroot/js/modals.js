@@ -34,6 +34,12 @@
           <input class="field__input" id="dfModel" type="text" placeholder="Pixel 8 Pro" required /></label>
         <label class="field"><span class="field__label" data-i18n="dev_f_manufacturer">Manufacturer</span>
           <input class="field__input" id="dfManufacturer" type="text" placeholder="Google" required /></label>
+        <div class="field-row">
+          <label class="field"><span class="field__head"><span class="field__label" data-i18n="dev_f_device">Device</span><span class="field__opt" data-i18n="opt_optional">(optional)</span></span>
+            <input class="field__input field__input--mono" id="dfDevice" type="text" placeholder="husky" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+          <label class="field"><span class="field__head"><span class="field__label" data-i18n="dev_f_product">Product</span><span class="field__opt" data-i18n="opt_optional">(optional)</span></span>
+            <input class="field__input field__input--mono" id="dfProduct" type="text" placeholder="husky" autocapitalize="off" autocorrect="off" spellcheck="false" /></label>
+        </div>
         <label class="field"><span class="field__label" data-i18n="dev_f_fingerprint">Fingerprint</span>
           <input class="field__input field__input--mono" id="dfFingerprint" type="text" placeholder="google/husky/husky:15/AP3A.240617.008/12345678:user/release-keys" required /></label>
         <div class="field-row">
@@ -330,10 +336,13 @@
 
     if (deviceKey) {
       const d = COPG.config[deviceKey] || {};
-      $m('#dfName').value = d.NAME || d.DEVICE || '';
+      const fallbackName = deviceKey.replace(/^PACKAGES_/, '').replace(/_DEVICE$/, '').replace(/_/g, ' ');
+      $m('#dfName').value = d.NAME || d.DEVICE || fallbackName;
       $m('#dfBrand').value = d.BRAND || '';
       $m('#dfModel').value = d.MODEL || '';
       $m('#dfManufacturer').value = d.MANUFACTURER || '';
+      $m('#dfDevice').value = d.DEVICE || '';
+      $m('#dfProduct').value = d.PRODUCT || '';
       $m('#dfFingerprint').value = d.FINGERPRINT || '';
       $m('#dfAndroid').value = d.ANDROID_VERSION || '';
       $m('#dfSdk').value = d.SDK_INT || '';
@@ -344,6 +353,8 @@
       setAdvOpen(hasAdv);                       // auto-expand if this profile uses any
     } else {
       form.reset();
+      $m('#dfDevice').value = '';
+      $m('#dfProduct').value = '';
       ADV_FIELDS.forEach(([id]) => { $m('#' + id).value = ''; });
       setAdvOpen(false);
     }
@@ -449,16 +460,20 @@
       return;
     }
 
-    COPG.upsertDevice({
+    const res = COPG.upsertDevice({
       name, brand: $m('#dfBrand').value, model,
       manufacturer: fields.manufacturer.value, fingerprint: fields.fingerprint.value,
+      device: $m('#dfDevice').value, product: $m('#dfProduct').value,
       android: $m('#dfAndroid').value, sdk: $m('#dfSdk').value, serial: $m('#dfSerial').value,
       androidId: $m('#dfAndroidId').value,
       adv: advValues(),
     }, editingDeviceKey);
 
+    const affected = (res && res.packageKey && Array.isArray(COPG.config[res.packageKey]))
+      ? COPG.config[res.packageKey].map(p => COPG.clean(p))
+      : [];
     closeAll();
-    await w.LibRefresh(I18N.t(editingDeviceKey ? 'toast_device_saved' : 'toast_device_added'));
+    await w.LibRefresh(I18N.t(editingDeviceKey ? 'toast_device_saved' : 'toast_device_added'), affected);
   });
 
   /* ════════════ PACKAGE MODAL ════════════ */
@@ -712,8 +727,10 @@
       nolog: $m('#pfNolog').checked,
     }, editingPkg);
 
+    const affected = [cleanName];
+    if (editingPkg && editingPkg.clean && editingPkg.clean !== cleanName) affected.push(editingPkg.clean);
     closeAll();
-    await w.LibRefresh(I18N.t(editingPkg ? 'toast_package_saved' : 'toast_package_added'));
+    await w.LibRefresh(I18N.t(editingPkg ? 'toast_package_saved' : 'toast_package_added'), affected);
   });
 
   /* ════════════ CONFIRM DELETE ════════════ */

@@ -112,7 +112,7 @@ jobs:
       - name: Verify required WebUI entry point
         run: |
           set -e
-          for f in webroot/index.html webroot/css/style.css webroot/js/boot.js; do
+          for f in webroot/index.html webroot/css/style.css webroot/js/boot.js module/sepolicy.rule; do
             if [ ! -s "$f" ]; then
               echo "::error::Missing or empty required file: $f"
               exit 1
@@ -229,7 +229,18 @@ jobs:
             mkdir -p "$STAGE/zygisk"
             cp -f .build/upstream/zygisk/*.so "$STAGE/zygisk/" 2>/dev/null || true
           fi
-          cp -f .build/upstream/controller_* "$STAGE/" 2>/dev/null || true
+          cp -f .build/upstream/controller* "$STAGE/" 2>/dev/null || true
+          cp -f .build/upstream/copg_lic* "$STAGE/" 2>/dev/null || true
+          for f in wv.dex userprobe.dex share.sh global.json sepolicy.rule; do
+            if [ -f ".build/upstream/$f" ] && [ ! -f "$STAGE/$f" ]; then
+              cp -f ".build/upstream/$f" "$STAGE/$f"
+            fi
+          done
+          for d in bin proxy micshare UA SIM PROXY; do
+            if [ -d ".build/upstream/$d" ] && [ ! -d "$STAGE/$d" ]; then
+              cp -r ".build/upstream/$d" "$STAGE/$d"
+            fi
+          done
           [ -f .build/upstream/module.prop ] && [ ! -f "$STAGE/module.prop" ] && cp .build/upstream/module.prop "$STAGE/module.prop" || true
 
       - name: Write module.prop and set permissions
@@ -269,10 +280,12 @@ jobs:
             zip -r -q -X "../../$ZIP_NAME" . \
               -x '.*' '*/.*' '*.tmp' '*.bak' '*.log' '__MACOSX/*' 'webroot/icons/*'
           )
-          unzip -Z1 "$ZIP_NAME" | grep -qx 'webroot/index.html' || {
-            echo "::error::webroot/index.html is missing from $ZIP_NAME"
-            exit 1
-          }
+          for req in webroot/index.html sepolicy.rule; do
+            unzip -Z1 "$ZIP_NAME" | grep -qx "$req" || {
+              echo "::error::$req is missing from $ZIP_NAME"
+              exit 1
+            }
+          done
           ls -lh "$ZIP_NAME"
 
       - name: Upload ZIP artifact

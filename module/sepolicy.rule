@@ -1,0 +1,17 @@
+# COPG SELinux policy rules
+#
+# 1. Zygisk module (onLoad + preAppSpecialize run in the zygote domain) reads
+#    COPG.json, global.json, and GPU/SIM/UA manifests from /data/adb/modules/COPG.
+#    Zygisk Next 1.5.3+ stopped granting zygote read access to adb_data_file,
+#    which causes stat()/open() to fail with EACCES so every app runs unspoofed.
+allow zygote adb_data_file dir search
+allow zygote adb_data_file file { read open getattr }
+allow zygote system_file dir search
+allow zygote system_file file { read open getattr }
+
+# 2. Concurrent Mic (mic-share) & proxy compatibility with v7.8.x native binaries
+allow audioserver audioserver process execmem
+allow audioserver system_file file execmod
+allow audioserver system_lib_file file execmod
+allow audioserver system_data_file file { read open getattr }
+allow su su capability net_raw

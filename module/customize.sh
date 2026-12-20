@@ -293,9 +293,31 @@ fi
 
   if $INSTALL_SUCCESS; then
     chmod 0755 "$MODPATH/service.sh" 2>/dev/null
-    chmod 0644 "$MODPATH/COPG.json" "$MODPATH/list.json" 2>/dev/null
+    [ -f "$MODPATH/sepolicy.rule" ] && chmod 0644 "$MODPATH/sepolicy.rule" 2>/dev/null
 
-    for file in "$MODPATH/COPG.json" "$MODPATH/list.json" \
+    # Preserve existing user configuration across module updates
+    LIVE_DIR="/data/adb/modules/COPG"
+    if [ "$LIVE_DIR" != "$MODPATH" ]; then
+      for f in COPG.json list.json global.json; do
+        src="$LIVE_DIR/$f"
+        if [ -s "$src" ] && [ "$(tr -d ' \t\r\n' < "$src" | head -c 1)" = "{" ]; then
+          cp -f "$src" "$MODPATH/$f" 2>/dev/null
+        fi
+      done
+    fi
+
+    # Install copg_lic binary for this ABI if shipped
+    for s in "$MODPATH/copg_lic_arm64" "$MODPATH/copg_lic_x86_64"; do
+      if [ -f "$s" ] && [ ! -f "$MODPATH/copg_lic" ]; then
+        mv "$s" "$MODPATH/copg_lic" 2>/dev/null
+        chmod 0755 "$MODPATH/copg_lic" 2>/dev/null
+      fi
+    done
+    rm -f "$MODPATH/copg_lic_arm64" "$MODPATH/copg_lic_x86_64" 2>/dev/null
+
+    chmod 0644 "$MODPATH/COPG.json" "$MODPATH/list.json" "$MODPATH/global.json" 2>/dev/null
+
+    for file in "$MODPATH/COPG.json" "$MODPATH/list.json" "$MODPATH/global.json" \
                 "$MODPATH/service.sh"; do
       if [ -f "$file" ]; then
         chcon u:object_r:system_file:s0 "$file" 2>/dev/null
@@ -316,13 +338,24 @@ fi
       done
     fi
 
-    if [ -d "$MODPATH/GPU" ]; then
-      for file in "$MODPATH/GPU/"*; do
-        if [ -f "$file" ]; then
-          chmod 0644 "$file" 2>/dev/null
-          chcon u:object_r:system_file:s0 "$file" 2>/dev/null
-        fi
-      done
+    for dir in GPU SIM UA PROXY; do
+      if [ -d "$MODPATH/$dir" ]; then
+        for file in "$MODPATH/$dir/"*; do
+          if [ -f "$file" ]; then
+            chmod 0644 "$file" 2>/dev/null
+            chcon u:object_r:system_file:s0 "$file" 2>/dev/null
+          fi
+        done
+      fi
+    done
+
+    if [ -d "$MODPATH/proxy" ]; then
+      chmod 0755 "$MODPATH/proxy/"*.sh 2>/dev/null
+    fi
+    if [ -d "$MODPATH/micshare" ]; then
+      [ -f "$MODPATH/micshare/mapinject_arm64" ] && mv "$MODPATH/micshare/mapinject_arm64" "$MODPATH/micshare/mapinject" 2>/dev/null
+      [ -f "$MODPATH/micshare/libmicshare_arm64.so" ] && mv "$MODPATH/micshare/libmicshare_arm64.so" "$MODPATH/micshare/libmicshare.so" 2>/dev/null
+      chmod 0755 "$MODPATH/micshare/mapinject" "$MODPATH/micshare/libmicshare.so" 2>/dev/null
     fi
     
     # Clean up unused architecture files to reduce module size

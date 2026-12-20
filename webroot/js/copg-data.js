@@ -91,26 +91,25 @@
     return join(clean(pkg), t);
   }
 
-  /* Safe atomic file write (base64 → .tmp → mv) to avoid partial writes / arg quoting issues */
+  /* Safe in-place file write (preserves existing inode + SELinux context so
+     native inotify watches and zygote reads never hit a stale/unlabeled inode). */
   async function writeFileAtomic(path, text) {
-    const tmp = `${path}.tmp`;
     const qp = `'${shq(path)}'`;
-    const qt = `'${shq(tmp)}'`;
     try {
-      await execCommand(`echo '${b64(text)}' | base64 -d > ${qt} && mv -f ${qt} ${qp}`);
+      await execCommand(`echo '${b64(text)}' | base64 -d > ${qp}`);
       return;
-    } catch (_) {
-      try { await execCommand(`rm -f ${qt}`); } catch (__) {}
-    }
-    // Fallback for restricted bridges that reject compound `&&`
-    try {
-      await execCommand(`echo '${b64(text)}' | base64 -d > ${qt}`);
-      await execCommand(`mv -f ${qt} ${qp}`);
-      return;
-    } catch (_) {
-      try { await execCommand(`rm -f ${qt}`); } catch (__) {}
-    }
-    await execCommand(`echo '${shq(text)}' > ${qp}`);
+    } catch (_) {}
+    await execCommand(`printf '%s\\n' '${shq(text)}' > ${qp}`);
+  }
+
+  /* Best-effort force-stop edited packages so Android drops cached Build.* /
+     cpuinfo state in RAM and applies the new spoof on the very next launch. */
+  async function forceStopPackages(pkgs) {
+    if (!hasBridge() || !Array.isArray(pkgs) || !pkgs.length) return;
+    const valid = [...new Set(pkgs.map(p => clean(String(p || '').trim())))].filter(p => /^[A-Za-z0-9._]+$/.test(p));
+    if (!valid.length) return;
+    const script = valid.map(p => `am force-stop '${shq(p)}' 2>/dev/null`).join('\n');
+    try { await execCommand(script); } catch (_) {}
   }
 
   /* ─── Per-app ANDROID_ID derive (BYTE-FOR-BYTE parity with deriveAndroidId() in
@@ -446,9 +445,44 @@
     if (!Array.isArray(config.cpu_spoof.cpu_only_packages)) config.cpu_spoof.cpu_only_packages = [];
   }
 
-  /* form: {name, brand, model, manufacturer, fingerprint, android, sdk}
+  /* Extract PRODUCT / DEVICE segments from Android fingerprint: brand/PRODUCT/DEVICE:ver/... */
+  function parseFpSegment(fp, idx) {
+    const seg = String(fp || '').split('/');
+    if (seg.length <= idx) return '';
+    return seg[idx].split(':')[0].trim();
+  }
+  const isThisDeviceKey = k => k === 'PACKAGES_THISDEVICE_DEVICE' || k === 'PACKAGES_THIS_DEVICE_DEVICE';
+  function thisDevicePkgKey() {
+    if (Array.isArray(config.PACKAGES_THISDEVICE) || config.PACKAGES_THISDEVICE_DEVICE) return 'PACKAGES_THISDEVICE';
+    if (Array.isArray(config.PACKAGES_THIS_DEVICE) || config.PACKAGES_THIS_DEVICE_DEVICE) return 'PACKAGES_THIS_DEVICE';
+    return 'PACKAGES_THISDEVICE';
+  }
+
+  /* form: {name, brand, model, manufacturer, fingerprint, device, product, android, sdk, serial, androidId, adv}
      editingKey: existing _DEVICE key when editing, else null. */
   function upsertDevice(form, editingKey) {
+    const setOptOn = (obj, key, val) => { const v = (val || '').trim(); if (v) obj[key] = v; else delete obj[key]; };
+
+    // Built-in "This Device" identity profile: empty fields stay empty (no spoof)
+    if (editingKey && isThisDeviceKey(editingKey)) {
+      const prev = (config[editingKey] && typeof config[editingKey] === 'object') ? config[editingKey] : {};
+      const data = { ...prev };
+      setOptOn(data, 'BRAND', form.brand);
+      setOptOn(data, 'MANUFACTURER', form.manufacturer);
+      setOptOn(data, 'MODEL', form.model);
+      setOptOn(data, 'DEVICE', form.device);
+      setOptOn(data, 'PRODUCT', form.product);
+      setOptOn(data, 'FINGERPRINT', form.fingerprint);
+      setOptOn(data, 'SERIAL', form.serial);
+      if ((form.androidId || '').trim()) data.ANDROID_ID = form.androidId.trim().toLowerCase();
+      else delete data.ANDROID_ID;
+      setOptOn(data, 'ANDROID_VERSION', form.android);
+      setOptOn(data, 'SDK_INT', form.sdk);
+      if (form.adv) Object.keys(form.adv).forEach(k => setOptOn(data, k, form.adv[k]));
+      config[editingKey] = data;
+      return { deviceKey: editingKey, packageKey: pkgKeyOf(editingKey) };
+    }
+
     const name  = form.name.trim();
     const model = (form.model || '').trim() || 'Unknown';
     const brand = (form.brand || '').trim() || 'Unknown';
@@ -456,34 +490,27 @@
     const packageKey = pkgKeyOf(deviceKey);
 
     // Merge over the existing object on edit (not a full rebuild) so keys the
-    // form doesn't manage — e.g. a hand-added PROPS:{} object — survive. Spread
-    // keeps original key order; managed keys are overwritten in place, blanked
-    // optional keys are deleted.
+    // form doesn't manage — e.g. a hand-added PROPS:{} object — survive.
     const prev = (editingKey && config[editingKey] && typeof config[editingKey] === 'object')
       ? config[editingKey] : {};
     const data = { ...prev };
     data.NAME = name;
     data.BRAND = brand;
-    // Preserve existing DEVICE codename (e.g. NX769J) when editing a profile that distinguishes NAME vs DEVICE
-    data.DEVICE = (form.deviceCode && form.deviceCode.trim())
-      || (prev.NAME && prev.DEVICE ? prev.DEVICE : name);
     data.MANUFACTURER = (form.manufacturer || '').trim() || 'Unknown';
     data.MODEL = model;
     data.FINGERPRINT = (form.fingerprint || '').trim()
       || `${brand}/${model}/${model}:14/UP1A.231005.007/20230101:user/release-keys`;
-    data.PRODUCT = prev.PRODUCT && prev.NAME ? prev.PRODUCT : model;
-    // Optional fields: set when present, delete when blank (so clearing a field
-    // in the form actually removes it from the profile rather than going stale).
-    const setOpt = (key, val) => { const v = (val || '').trim(); if (v) data[key] = v; else delete data[key]; };
+    // Explicit DEVICE/PRODUCT from form wins; otherwise derive from FINGERPRINT
+    // (brand/PRODUCT/DEVICE:ver/...) so changing Fingerprint/Model updates them cleanly.
+    data.DEVICE  = (form.device || '').trim()  || parseFpSegment(data.FINGERPRINT, 2) || name;
+    data.PRODUCT = (form.product || '').trim() || parseFpSegment(data.FINGERPRINT, 1) || model;
+
+    const setOpt = (key, val) => setOptOn(data, key, val);
     setOpt('SERIAL', form.serial);
     if ((form.androidId || '').trim()) data.ANDROID_ID = form.androidId.trim().toLowerCase();
     else delete data.ANDROID_ID;
     setOpt('ANDROID_VERSION', form.android);
     setOpt('SDK_INT', form.sdk);
-    // Optional extra Build.* / Build$VERSION.* fields (BOARD, HARDWARE, DISPLAY, ID,
-    // BOOTLOADER, TAGS, TYPE, SECURITY_PATCH, INCREMENTAL, CODENAME, SOC_MANUFACTURER,
-    // SOC_MODEL). spoof_module sets each via JNI and mirrors it into props for COW.
-    // See EXTRA_BUILD_FIELDS in spoof_module.cpp.
     if (form.adv) Object.keys(form.adv).forEach(k => setOpt(k, form.adv[k]));
 
     if (editingKey && editingKey !== deviceKey) {
@@ -520,42 +547,37 @@
             dnd, dab, kso, nolog }
      editing: { clean, type, deviceKey } | null  */
   function upsertPackage(form, editing) {
-    ensureCpuSpoof();
-    const cpu = config.cpu_spoof;
     const cleanName = clean(form.pkg.trim());
     const displayName = (form.name || '').trim() || cleanName;
     const type = form.type;
-    const newDeviceKey = form.deviceKey || null;       // _DEVICE key
-    const newPkgKey = newDeviceKey ? pkgKeyOf(newDeviceKey) : null;
+    const thisPkgKey = thisDevicePkgKey();
+    const thisDevKey = `${thisPkgKey}_DEVICE`;
+    const newDeviceKey = type === 'device' ? (form.deviceKey || null) : thisDevKey;
+    const newPkgKey = newDeviceKey ? pkgKeyOf(newDeviceKey) : thisPkgKey;
 
     // list.json: rename-aware update
     if (editing && editing.clean && editing.clean !== cleanName) delete names[editing.clean];
     names[cleanName] = displayName;
 
-    // Build the tagged package string. Spoof tags (with_cpu/blocked/cow) are device-only;
-    // tweak tags (dnd/dab/kso/nolog) apply to device AND cpu_only (controller comfort toggles).
-    // with_cpu (mount) and blocked (unmount) are mutually exclusive — with_cpu wins if both.
+    // Build the tagged package string. Unified v7.8.x format writes cpu_only and
+    // blocked entries into PACKAGES_THISDEVICE (with :cpu=<key> / :blocked) so the
+    // native Zygisk module actually reads and applies them.
     const KNOWN_TAGS = new Set(['with_cpu', 'blocked', 'cow', 'aid', 'dnd', 'dab', 'kso', 'nolog']);
     const prevRaw = (editing && editing.raw) ? editing.raw : '';
     const extraTags = tagsOf(prevRaw).filter(t => !KNOWN_TAGS.has(t) && t.indexOf('cpu=') !== 0 && t.indexOf('gpu=') !== 0);
 
     let finalPkg = cleanName;
     if (type === 'device') {
-      // CPU spoof writes a single cpu=<key> tag (no redundant 'with_cpu'); the key
-      // both enables the mount and picks the profile. Default pick = sd8elite
-      // (byte-identical to the legacy cpuinfo_spoof). Bare 'with_cpu' is never
-      // written anymore — only still PARSED for back-compat with old configs.
       if (form.with_cpu)       finalPkg = setCpuModel(finalPkg, form.cpuModel || 'sd8elite');
       else if (form.blocked)   finalPkg = addTag(finalPkg, 'blocked');
       if (form.gpuModel)       finalPkg = setGpuModel(finalPkg, form.gpuModel);
       if (form.cow)            finalPkg = addTag(finalPkg, 'cow');
       if (form.aid)            finalPkg = addTag(finalPkg, 'aid');
-    }
-    // cpu_only entries always mount (they're the global cpu-only list), so they
-    // carry a cpu=<key> too — the picker chooses which profile, default sd8elite.
-    if (type === 'cpu_only') {
+    } else if (type === 'cpu_only') {
       finalPkg = setCpuModel(finalPkg, form.cpuModel || 'sd8elite');
       if (form.gpuModel) finalPkg = setGpuModel(finalPkg, form.gpuModel);
+    } else if (type === 'blocked') {
+      finalPkg = addTag(finalPkg, 'blocked');
     }
     if (type === 'device' || type === 'cpu_only') {
       if (form.dnd)       finalPkg = addTag(finalPkg, 'dnd');
@@ -566,59 +588,57 @@
     // Preserve any unknown/future custom tags that were already on this entry
     extraTags.forEach(t => { finalPkg = addTag(finalPkg, t); });
 
-    const oldClean   = editing ? editing.clean : null;
-    const oldType    = editing ? editing.type : null;
-    const oldDevKey  = editing ? editing.deviceKey : null;
+    const oldClean  = editing ? editing.clean : null;
+    const oldType   = editing ? editing.type : null;
+    const oldDevKey = editing ? editing.deviceKey : null;
 
     // Remember original position to preserve order on in-place edit
     let origPos = -1, origList = null;
-    if (editing) {
-      if (oldType === 'blocked')  { origPos = cpu.blacklist.findIndex(p => clean(p) === oldClean); origList = 'blocked'; }
-      else if (oldType === 'cpu_only') { origPos = cpu.cpu_only_packages.findIndex(p => clean(p) === oldClean); origList = 'cpu_only'; }
-      else if (oldType === 'device' && oldDevKey && Array.isArray(config[oldDevKey])) {
-        origPos = config[oldDevKey].findIndex(p => clean(p) === oldClean); origList = oldDevKey;
-      }
+    if (editing && oldType === 'device' && oldDevKey && Array.isArray(config[oldDevKey])) {
+      origPos = config[oldDevKey].findIndex(p => clean(p) === oldClean);
+      origList = oldDevKey;
     }
 
-    // Remove from previous home if type/device changed
-    if (oldClean) {
-      const bi = cpu.blacklist.findIndex(p => clean(p) === oldClean);
-      const ci = cpu.cpu_only_packages.findIndex(p => clean(p) === oldClean);
-      if (bi !== -1 && type !== 'blocked')  cpu.blacklist.splice(bi, 1);
-      if (ci !== -1 && type !== 'cpu_only') cpu.cpu_only_packages.splice(ci, 1);
-      if (oldDevKey && (type !== 'device' || oldDevKey !== newPkgKey) && Array.isArray(config[oldDevKey])) {
-        const oi = config[oldDevKey].findIndex(p => clean(p) === oldClean);
-        if (oi !== -1) config[oldDevKey].splice(oi, 1);
+    // Remove old entry from legacy cpu_spoof AND any previous device array
+    const removeFrom = (arr, target) => {
+      if (!Array.isArray(arr) || !target) return;
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (clean(arr[i]) === target) arr.splice(i, 1);
       }
+    };
+    if (config.cpu_spoof) {
+      removeFrom(config.cpu_spoof.blacklist, oldClean || cleanName);
+      removeFrom(config.cpu_spoof.cpu_only_packages, oldClean || cleanName);
+      if ((!config.cpu_spoof.blacklist || !config.cpu_spoof.blacklist.length) &&
+          (!config.cpu_spoof.cpu_only_packages || !config.cpu_spoof.cpu_only_packages.length)) {
+        delete config.cpu_spoof;
+        keyOrder = keyOrder.filter(k => k !== 'cpu_spoof');
+      }
+    }
+    if (oldClean && oldDevKey && oldDevKey !== newPkgKey && Array.isArray(config[oldDevKey])) {
+      removeFrom(config[oldDevKey], oldClean);
     }
 
-    // Insert into new home
-    if (type === 'device') {
-      if (!Array.isArray(config[newPkgKey])) {
-        config[newPkgKey] = [];
-        if (!keyOrder.includes(newPkgKey)) {
-          const di = keyOrder.indexOf(newDeviceKey);
-          if (di !== -1) keyOrder.splice(di, 0, newPkgKey); else keyOrder.push(newPkgKey);
-        }
+    // Ensure target PACKAGES_* array (and _DEVICE object for THISDEVICE) exists
+    if (!Array.isArray(config[newPkgKey])) {
+      config[newPkgKey] = [];
+      if (newPkgKey === thisPkgKey && !config[thisDevKey]) {
+        config[thisDevKey] = {};
       }
-      const arr = config[newPkgKey];
-      const ex = arr.findIndex(p => clean(p) === clean(finalPkg));
-      if (ex !== -1) arr.splice(ex, 1);
-      if (origList === newPkgKey && origPos !== -1) arr.splice(origPos, 0, finalPkg);
-      else arr.push(finalPkg);
-    } else if (type === 'cpu_only') {
-      const arr = cpu.cpu_only_packages;
-      const ex = arr.findIndex(p => clean(p) === cleanName);
-      if (ex !== -1) arr.splice(ex, 1);
-      if (origList === 'cpu_only' && origPos !== -1) arr.splice(origPos, 0, finalPkg);
-      else arr.push(finalPkg);
-    } else if (type === 'blocked') {
-      const arr = cpu.blacklist;
-      const ex = arr.findIndex(p => clean(p) === cleanName);
-      if (ex !== -1) arr.splice(ex, 1);
-      if (origList === 'blocked' && origPos !== -1) arr.splice(origPos, 0, cleanName);
-      else arr.push(cleanName);
+      if (!keyOrder.includes(newPkgKey)) {
+        const di = keyOrder.indexOf(`${newPkgKey}_DEVICE`);
+        if (di !== -1) keyOrder.splice(di, 0, newPkgKey);
+        else if (newPkgKey === thisPkgKey) keyOrder.unshift(newPkgKey, thisDevKey);
+        else keyOrder.push(newPkgKey);
+      }
     }
+    const arr = config[newPkgKey];
+    if (oldClean && oldClean !== cleanName) removeFrom(arr, oldClean);
+    const ex = arr.findIndex(p => clean(p) === cleanName);
+    if (ex !== -1) arr.splice(ex, 1);
+    if (origList === newPkgKey && origPos !== -1) arr.splice(origPos, 0, finalPkg);
+    else arr.push(finalPkg);
+
     return { clean: cleanName };
   }
 
@@ -646,17 +666,69 @@
     return JSON.stringify(ordered, null, 2);
   }
 
-  async function save() {
+  const SSAID_TARGETS_PATH = '/data/system/copg_ssaid.txt';
+
+  function ssaidTargets() {
+    const lines = [];
+    const seen = new Set();
+    for (const key of keyOrder) {
+      if (!key.startsWith('PACKAGES_') || key.endsWith('_DEVICE') || !Array.isArray(config[key])) continue;
+      const dev = config[`${key}_DEVICE`] || {};
+      const seed = dev.ANDROID_ID || '';
+      for (const raw of config[key]) {
+        const c = clean(raw);
+        if (seen.has(c)) continue;
+        const t = tagsOf(raw);
+        const lit = t.find(x => x.indexOf('aid=') === 0);
+        if (lit) {
+          seen.add(c);
+          lines.push(`${c}\t${lit.slice(4)}`);
+        } else if (t.includes('aid')) {
+          seen.add(c);
+          lines.push(seed ? `${c}\t${deriveAndroidId(seed, c)}` : c);
+        }
+      }
+    }
+    return lines;
+  }
+
+  async function save(affectedPkgs) {
     const cfgStr  = serializeConfig();
     const listStr = JSON.stringify(names, null, 2);
     if (!hasBridge()) { previewUnsaved = true; return { saved: false, preview: true }; }
-    await writeFileAtomic(CONFIG_PATH, cfgStr);
-    await writeFileAtomic(LIST_PATH, listStr);
+
+    const ssaidLines = ssaidTargets();
+    const ssaidBody  = ssaidLines.length ? ssaidLines.join('\n') + '\n' : '';
+    const wr = (path, body, ctx) =>
+      `echo '${b64(body)}' | base64 -d > '${shq(path)}'\n` +
+      `chmod 0644 '${shq(path)}' 2>/dev/null\n` +
+      `chcon u:object_r:${ctx}:s0 '${shq(path)}' 2>/dev/null\n`;
+
+    const batch =
+      wr(CONFIG_PATH, cfgStr, 'system_file') +
+      wr(LIST_PATH, listStr, 'system_file') +
+      wr(SSAID_TARGETS_PATH, ssaidBody, 'system_data_file');
+
     try {
-      await execCommand(`chmod 644 '${shq(CONFIG_PATH)}' '${shq(LIST_PATH)}'`);
-      await execCommand(`chcon u:object_r:system_file:s0 '${shq(CONFIG_PATH)}'`);
-      await execCommand(`chcon u:object_r:system_file:s0 '${shq(LIST_PATH)}'`);
-    } catch (e) { console.warn('post-write chmod/chcon:', e); }
+      await execCommand(batch);
+    } catch (_) {
+      // Fallback for bridges that only accept single simple commands
+      await writeFileAtomic(CONFIG_PATH, cfgStr);
+      await writeFileAtomic(LIST_PATH, listStr);
+      try { await writeFileAtomic(SSAID_TARGETS_PATH, ssaidBody); } catch (__) {}
+      try {
+        await execCommand(`chmod 0644 '${shq(CONFIG_PATH)}'`);
+        await execCommand(`chmod 0644 '${shq(LIST_PATH)}'`);
+        await execCommand(`chcon u:object_r:system_file:s0 '${shq(CONFIG_PATH)}'`);
+        await execCommand(`chcon u:object_r:system_file:s0 '${shq(LIST_PATH)}'`);
+        await execCommand(`chmod 0644 '${shq(SSAID_TARGETS_PATH)}'`);
+        await execCommand(`chcon u:object_r:system_data_file:s0 '${shq(SSAID_TARGETS_PATH)}'`);
+      } catch (e) { console.warn('post-write chmod/chcon:', e); }
+    }
+
+    if (Array.isArray(affectedPkgs) && affectedPkgs.length) {
+      forceStopPackages(affectedPkgs);
+    }
     return { saved: true };
   }
 
@@ -1379,7 +1451,7 @@
     // mutations
     upsertDevice, deleteDevice, upsertPackage, deletePackage,
     // persistence
-    save, exportText,
+    save, exportText, forceStopPackages,
     // backup / restore
     backupConfig, listBackups, peekBackup, deleteBackup, restoreBackup, restoreFromText, inspectBackup, syncFromGitHub, saveLog,
     // system / device-environment info

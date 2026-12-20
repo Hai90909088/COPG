@@ -234,6 +234,8 @@ I18N.register('en', {
   dev_f_brand:        'Brand',
   dev_f_model:        'Model',
   dev_f_manufacturer: 'Manufacturer',
+  dev_f_device:       'Device',
+  dev_f_product:      'Product',
   dev_f_fingerprint:  'Fingerprint',
   dev_f_android:      'Android Version',
   dev_f_sdk:          'SDK Int',

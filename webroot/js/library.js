@@ -131,7 +131,11 @@ function renderDevices() {
       Modals.confirmDelete(
         I18N.t('confirm_del_device_title'),
         `${dev.name} — ${dev.gameCount} ${I18N.t('dev_apps')}`,
-        async () => { COPG.deleteDevice(dev.key); await persistAndRefresh(I18N.t('toast_device_deleted')); }
+        async () => {
+          const affected = Array.isArray(COPG.config[dev.pkgKey]) ? COPG.config[dev.pkgKey].map(p => COPG.clean(p)) : [];
+          COPG.deleteDevice(dev.key);
+          await persistAndRefresh(I18N.t('toast_device_deleted'), affected);
+        }
       );
     });
     card.addEventListener('click', e => { spawnRipple(e, card); Modals.openDevice(dev.key); });
@@ -210,7 +214,7 @@ function renderPackages() {
       Modals.confirmDelete(
         I18N.t('confirm_del_package_title'),
         `${pkg.name}\n${pkg.clean}`,
-        async () => { COPG.deletePackage(pkg.clean, pkg.type, pkg.deviceKey); await persistAndRefresh(I18N.t('toast_package_deleted')); }
+        async () => { COPG.deletePackage(pkg.clean, pkg.type, pkg.deviceKey); await persistAndRefresh(I18N.t('toast_package_deleted'), [pkg.clean]); }
       );
     });
     card.addEventListener('click', e => { spawnRipple(e, card); Modals.openPackage(pkg); });
@@ -220,10 +224,10 @@ function renderPackages() {
 }
 
 /* ─── Persist + refresh both lists + banner ─── */
-async function persistAndRefresh(successMsg) {
+async function persistAndRefresh(successMsg, affectedPkgs) {
   try {
     if (window.logEvent) logEvent('Saving COPG.json / list.json…', 'info');
-    const res = await COPG.save();
+    const res = await COPG.save(affectedPkgs);
     renderDevices();
     renderPackages();
     if (typeof updateStats === 'function') updateStats();

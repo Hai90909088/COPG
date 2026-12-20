@@ -234,6 +234,8 @@ I18N.register('vi', {
   dev_f_brand:          'Thương hiệu',
   dev_f_model:          'Model',
   dev_f_manufacturer:   'Nhà sản xuất',
+  dev_f_device:         'Mã thiết bị (Device)',
+  dev_f_product:        'Mã sản phẩm (Product)',
   dev_f_fingerprint:    'Fingerprint',
   dev_f_android:        'Phiên bản Android',
   dev_f_sdk:            'SDK Int',
