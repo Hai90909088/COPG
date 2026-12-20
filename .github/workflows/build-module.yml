@@ -1,0 +1,297 @@
+name: Build & Validate COPG Module
+
+on:
+  push:
+    branches: [main, JSON, master]
+    paths:
+      - 'module/**'
+      - 'webroot/**'
+      - 'src/**'
+      - 'update.json'
+      - 'changelog.md'
+      - '.github/workflows/build-module.yml'
+  pull_request:
+    branches: [main, JSON, master]
+    paths:
+      - 'module/**'
+      - 'webroot/**'
+      - 'src/**'
+      - 'update.json'
+      - 'changelog.md'
+      - '.github/workflows/build-module.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Custom version (leave blank to read from update.json)'
+        type: string
+        required: false
+        default: ''
+      version_code:
+        description: 'Custom versionCode (leave blank to read from update.json)'
+        type: string
+        required: false
+        default: ''
+      use_upstream_binaries:
+        description: 'When src/ is absent, reuse native binaries from latest AlirezaParsi/COPG release'
+        type: boolean
+        required: false
+        default: true
+      create_release:
+        description: 'Publish ZIP to GitHub Release'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: copg-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate JSON, JS & Shell Scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate JSON files
+        run: |
+          python3 - << 'PYEOF'
+          import glob, json, sys
+
+          targets = [
+              'update.json',
+              'module/COPG.json',
+              'module/list.json',
+              'module/config.json',
+              'module/CPU/manifest.json',
+              'module/GPU/manifest.json',
+              'webroot/config.json',
+          ]
+          errors = []
+          for path in targets:
+              try:
+                  with open(path, 'r', encoding='utf-8') as f:
+                      json.load(f)
+                  print(f'OK  {path}')
+              except FileNotFoundError:
+                  print(f'SKIP {path} (not found)')
+              except Exception as e:
+                  errors.append(f'{path}: {e}')
+          if errors:
+              print('\n'.join(errors), file=sys.stderr)
+              sys.exit(1)
+          PYEOF
+
+      - name: Check JavaScript syntax
+        run: |
+          set -e
+          for f in $(find webroot/js -name '*.js' | sort); do
+            node --check "$f"
+            echo "OK  $f"
+          done
+
+      - name: Check shell script syntax
+        run: |
+          set -e
+          for f in module/customize.sh module/service.sh module/uninstall.sh; do
+            if [ -f "$f" ]; then
+              sh -n "$f"
+              echo "OK  $f"
+            fi
+          done
+
+  build:
+    name: Package COPG Flashable ZIP
+    needs: validate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zip unzip curl jq
+
+      - name: Resolve version & stage module files
+        id: meta
+        run: |
+          set -e
+          RAW_VER="${{ github.event.inputs.version }}"
+          RAW_CODE="${{ github.event.inputs.version_code }}"
+
+          if [ -z "$RAW_VER" ] && [ -f update.json ]; then
+            RAW_VER=$(jq -r '.version // "1.0.0"' update.json | sed 's/^v//')
+          fi
+          if [ -z "$RAW_CODE" ] && [ -f update.json ]; then
+            RAW_CODE=$(jq -r '.versionCode // ""' update.json)
+          fi
+          RAW_VER="${RAW_VER:-1.0.0}"
+          RAW_CODE="${RAW_CODE:-$(echo "$RAW_VER" | tr -d '.')}"
+
+          STAGE=".build/stage"
+          rm -rf .build
+          mkdir -p "$STAGE/webroot"
+
+          # Copy module base files excluding junk
+          cp -r module/. "$STAGE/"
+          cp -r webroot/. "$STAGE/webroot/"
+
+          # Remove any stray junk/temp files from staging
+          find "$STAGE" -mindepth 1 -type f \( \
+            -name '.*' -o \
+            -name '*.tmp' -o \
+            -name '*.bak' -o \
+            -name '*.orig' -o \
+            -name '*.log' -o \
+            -name '*.swp' -o \
+            -name 'Thumbs.db' -o \
+            -name '.DS_Store' \
+          \) -delete
+          rm -rf "$STAGE/webroot/icons"
+
+          echo "version=$RAW_VER" >> "$GITHUB_OUTPUT"
+          echo "version_code=$RAW_CODE" >> "$GITHUB_OUTPUT"
+          echo "zip_name=COPG-v${RAW_VER}.zip" >> "$GITHUB_OUTPUT"
+          echo "stage=$STAGE" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: v${RAW_VER} (${RAW_CODE})"
+
+      - name: Build native binaries (when src/ is present)
+        id: native_build
+        if: hashFiles('src/unified_controller.cpp') != ''
+        run: |
+          set -e
+          sudo apt-get install -y -qq cmake ninja-build upx-ucl
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK_PATH" ]; then
+            echo "::error::Android NDK not found on runner"
+            exit 1
+          fi
+          STAGE="${{ steps.meta.outputs.stage }}"
+          mkdir -p "$STAGE/zygisk"
+
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$TOOLCHAIN/aarch64-linux-android34-clang++" -std=c++17 -O3 -Os -fPIE -pie -static-libstdc++ -fdata-sections -ffunction-sections -Wl,--gc-sections -I src/include src/unified_controller.cpp -o "$STAGE/controller_arm64"
+          "$TOOLCHAIN/armv7a-linux-androideabi34-clang++" -std=c++17 -O3 -Os -fPIE -pie -static-libstdc++ -fdata-sections -ffunction-sections -Wl,--gc-sections -I src/include src/unified_controller.cpp -o "$STAGE/controller_armv7"
+          "$TOOLCHAIN/x86_64-linux-android34-clang++" -std=c++17 -O3 -Os -fPIE -pie -static-libstdc++ -fdata-sections -ffunction-sections -Wl,--gc-sections -I src/include src/unified_controller.cpp -o "$STAGE/controller_x86_64"
+          "$TOOLCHAIN/llvm-strip" --strip-unneeded "$STAGE"/controller_*
+          upx --best --lzma -q "$STAGE"/controller_* 2>/dev/null || true
+
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            cmake -S src -B ".build/$ABI" \
+              -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$ABI" \
+              -DANDROID_PLATFORM=android-34
+            cmake --build ".build/$ABI"
+            cp ".build/$ABI/libspoof.so" "$STAGE/zygisk/${ABI}.so"
+          done
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse native binaries from latest upstream release (when src/ is absent)
+        if: steps.native_build.outputs.built != 'true' && (github.event_name != 'workflow_dispatch' || github.event.inputs.use_upstream_binaries == 'true')
+        run: |
+          set -e
+          STAGE="${{ steps.meta.outputs.stage }}"
+          ZIP_URL=$(curl -fsSL "https://api.github.com/repos/AlirezaParsi/COPG/releases/latest" \
+            | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url' | head -n 1)
+          if [ -z "$ZIP_URL" ] || [ "$ZIP_URL" = "null" ]; then
+            echo "::warning::Could not find upstream release ZIP — packaging WebUI/config only."
+            exit 0
+          fi
+          echo "Fetching native binaries from $ZIP_URL"
+          curl -fsSL "$ZIP_URL" -o .build/upstream.zip
+          mkdir -p .build/upstream
+          unzip -q .build/upstream.zip -d .build/upstream
+
+          if [ -d .build/upstream/zygisk ]; then
+            mkdir -p "$STAGE/zygisk"
+            cp -f .build/upstream/zygisk/*.so "$STAGE/zygisk/" 2>/dev/null || true
+          fi
+          cp -f .build/upstream/controller_* "$STAGE/" 2>/dev/null || true
+          [ -f .build/upstream/module.prop ] && [ ! -f "$STAGE/module.prop" ] && cp .build/upstream/module.prop "$STAGE/module.prop" || true
+
+      - name: Write module.prop and set permissions
+        run: |
+          set -e
+          STAGE="${{ steps.meta.outputs.stage }}"
+          VER="${{ steps.meta.outputs.version }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+
+          cat > "$STAGE/module.prop" << EOF
+          id=COPG
+          name=✨ COPG SPOOF ✨
+          version=v${VER}
+          versionCode=${CODE}
+          author=AlirezaParsi
+          description=Spoof your device for games/apps to unlock new features.
+          support=https://t.me/theaosp
+          updateJson=https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/JSON/update.json
+          minMagisk=20.4
+          banner=banner.png
+          EOF
+
+          chmod 0755 "$STAGE/customize.sh" "$STAGE/service.sh" "$STAGE/uninstall.sh" \
+            "$STAGE/META-INF/com/google/android/update-binary" \
+            "$STAGE"/controller_* "$STAGE"/zygisk/*.so 2>/dev/null || true
+          chmod 0644 "$STAGE/COPG.json" "$STAGE/list.json" "$STAGE/module.prop" \
+            "$STAGE/CPU/manifest.json" "$STAGE/GPU/manifest.json" 2>/dev/null || true
+          chmod 0444 "$STAGE"/CPU/cpuinfo_* 2>/dev/null || true
+
+      - name: Create clean flashable ZIP
+        run: |
+          set -e
+          STAGE="${{ steps.meta.outputs.stage }}"
+          ZIP_NAME="${{ steps.meta.outputs.zip_name }}"
+          (
+            cd "$STAGE"
+            zip -r -q -X "../../$ZIP_NAME" . \
+              -x '.*' '*/.*' '*.tmp' '*.bak' '*.log' '__MACOSX/*' 'webroot/icons/*' 'package.json' 'index.html'
+          )
+          ls -lh "$ZIP_NAME"
+
+      - name: Upload ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: COPG-v${{ steps.meta.outputs.version }}
+          path: ${{ steps.meta.outputs.zip_name }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.create_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          VER="${{ steps.meta.outputs.version }}"
+          TAG="v${VER}"
+          ZIP_NAME="${{ steps.meta.outputs.zip_name }}"
+
+          NOTES="## COPG ${TAG}\n\n"
+          if [ -f changelog.md ]; then
+            SECTION=$(awk -v version="$VER" '
+              $0 ~ "^## v" version { found=1; next }
+              found && /^## v/ { found=0; next }
+              found { print }
+            ' changelog.md)
+            [ -n "$SECTION" ] && NOTES+="${SECTION}\n\n"
+          fi
+          NOTES+="---\n**Commit**: ${{ github.sha }}\n"
+          printf "%b" "$NOTES" > .build/release_notes.txt
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "COPG ${TAG}" --notes-file .build/release_notes.txt
+            gh release upload "$TAG" "$ZIP_NAME" --clobber
+          else
+            gh release create "$TAG" --title "COPG ${TAG}" --notes-file .build/release_notes.txt "$ZIP_NAME"
+          fi

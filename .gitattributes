@@ -1,0 +1,27 @@
+# Enforce consistent LF line endings for shell scripts, web assets, and configs
+* text=auto eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.so binary
+*.zip binary
+
+# Exclude non-release / dev files from GitHub source archives
+.github export-ignore
+.gitignore export-ignore
+.gitattributes export-ignore
+package.json export-ignore
+index.html export-ignore
+build.sh export-ignore
