@@ -394,6 +394,7 @@
         kso: hasTag(raw, 'kso'),
         nolog: hasTag(raw, 'nolog'),
         vpns: hasTag(raw, 'vpns'),
+        vpnAgg: hasTag(raw, 'vpn') || hasTag(raw, 'vpnn'),
         hideDev: hasTag(raw, 'hidedev'),
         name: nameFor(c),
       });
@@ -564,7 +565,7 @@
     // Build the tagged package string. Unified v7.8.x format writes cpu_only and
     // blocked entries into PACKAGES_THISDEVICE (with :cpu=<key> / :blocked) so the
     // native Zygisk module actually reads and applies them.
-    const KNOWN_TAGS = new Set(['with_cpu', 'blocked', 'cow', 'aid', 'dnd', 'dab', 'kso', 'nolog', 'vpns', 'hidedev']);
+    const KNOWN_TAGS = new Set(['with_cpu', 'blocked', 'cow', 'aid', 'dnd', 'dab', 'kso', 'nolog', 'vpn', 'vpns', 'vpnn', 'hidedev']);
     const prevRaw = (editing && editing.raw) ? editing.raw : '';
     const extraTags = tagsOf(prevRaw).filter(t => !KNOWN_TAGS.has(t) && t.indexOf('cpu=') !== 0 && t.indexOf('gpu=') !== 0);
 
@@ -589,6 +590,7 @@
     }
     // Privacy Shield tags apply across all types (device, cpu_only, blocked — e.g. banking apps)
     if (form.vpns)        finalPkg = addTag(finalPkg, 'vpns');
+    if (form.vpnAgg)      finalPkg = addTag(finalPkg, 'vpnn');
     if (form.hideDev)     finalPkg = addTag(finalPkg, 'hidedev');
     // Preserve any unknown/future custom tags that were already on this entry
     extraTags.forEach(t => { finalPkg = addTag(finalPkg, t); });
@@ -739,6 +741,12 @@
       } catch (_) {}
       return true;
     } catch (_) { return false; }
+  }
+
+  async function rebootDevice() {
+    if (!hasBridge()) return false;
+    try { await execCommand('svc power reboot || reboot'); return true; }
+    catch (_) { return false; }
   }
 
   function ssaidTargets() {
@@ -1548,7 +1556,7 @@
     // backup / restore
     backupConfig, listBackups, peekBackup, deleteBackup, restoreBackup, restoreFromText, inspectBackup, syncFromGitHub, saveLog,
     // system / device-environment info
-    getSystemInfo, readSysCache, setFullscreen, getSysServerStatus,
+    getSystemInfo, readSysCache, setFullscreen, getSysServerStatus, rebootDevice,
     // installed apps + icons (KSU API with pm fallback)
     getInstalledPackages, getSystemPackages, isInstalled, getAppLabel, listInstalledApps, enrichApps,
     fetchPlayIconUrl, fetchFdroidIconUrl, fetchAppIconUrl, batchFetchIcons, clearIconCache,

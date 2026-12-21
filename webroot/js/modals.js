@@ -207,23 +207,38 @@
               <div class="privacy-panel__status" id="pfPrivacyStatus">
                 <span class="privacy-panel__dot"></span>
                 <span id="pfPrivacyStatusText" data-i18n="privacy_status_standby">Auto-arms on save</span>
+                <button type="button" class="privacy-reboot-btn" id="pfPrivacyReboot" data-i18n="privacy_reboot_btn" hidden>Reboot</button>
               </div>
             </div>
             <button type="button" class="privacy-all-btn" id="pfPrivacyAll" data-i18n="privacy_enable_all">Enable all</button>
           </div>
           <div class="privacy-cards">
-            <label class="pcard pcard--vpn" id="pfVpnsCard">
-              <span class="pcard__icon">${VPN_SHIELD_SVG}</span>
-              <span class="pcard__body">
-                <span class="pcard__title-row">
-                  <span class="pcard__title" data-i18n="pkg_t_vpns">Hide VPN</span>
-                  <span class="pcard__tag">:vpns</span>
-                  <span class="trow__info" role="button" tabindex="0" data-info="vpns" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span>
+            <div class="pcard-group" id="pfVpnGroup">
+              <label class="pcard pcard--vpn" id="pfVpnsCard">
+                <span class="pcard__icon">${VPN_SHIELD_SVG}</span>
+                <span class="pcard__body">
+                  <span class="pcard__title-row">
+                    <span class="pcard__title" data-i18n="pkg_t_vpns">Hide VPN</span>
+                    <span class="pcard__tag">:vpns</span>
+                    <span class="trow__info" role="button" tabindex="0" data-info="vpns" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span>
+                  </span>
+                  <span class="pcard__sub" data-i18n="pkg_t_vpns_sub">Conceals active VPN transport via system_server (banking safe)</span>
                 </span>
-                <span class="pcard__sub" data-i18n="pkg_t_vpns_sub">Conceals active VPN transport &amp; tun/ppp interfaces</span>
-              </span>
-              <span class="toggle"><input type="checkbox" id="pfVpns"><span class="toggle__track"><span class="toggle__thumb"></span></span></span>
-            </label>
+                <span class="toggle"><input type="checkbox" id="pfVpns"><span class="toggle__track"><span class="toggle__thumb"></span></span></span>
+              </label>
+              <label class="pcard-sub" id="pfVpnAggRow" hidden>
+                <span class="pcard-sub__branch" aria-hidden="true"></span>
+                <span class="pcard-sub__body">
+                  <span class="pcard-sub__title-row">
+                    <span class="pcard-sub__title" data-i18n="pkg_t_vpnn">Deep Hide (In-App + Native)</span>
+                    <span class="pcard__tag">:vpnn</span>
+                    <span class="trow__info" role="button" tabindex="0" data-info="vpnn" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span>
+                  </span>
+                  <span class="pcard-sub__sub" data-i18n="pkg_t_vpnn_sub">Hides tun0, LinkProperties &amp; native getifaddrs · Instant (no reboot)</span>
+                </span>
+                <span class="toggle"><input type="checkbox" id="pfVpnAgg"><span class="toggle__track"><span class="toggle__thumb"></span></span></span>
+              </label>
+            </div>
             <label class="pcard pcard--dev" id="pfHideDevCard">
               <span class="pcard__icon">${DEV_SHIELD_SVG}</span>
               <span class="pcard__body">
@@ -670,6 +685,7 @@
     kso:      ['info_kso_title',      'info_kso_msg'],
     nolog:    ['info_nolog_title',    'info_nolog_msg'],
     vpns:     ['info_vpns_title',     'info_vpns_msg'],
+    vpnn:     ['info_vpnn_title',     'info_vpnn_msg'],
     hidedev:  ['info_hidedev_title',  'info_hidedev_msg'],
   };
   function openInfo(el, e) {
@@ -685,28 +701,39 @@
   /* ── Privacy Shield (Hide VPN + Hide Dev/USB Debug) live state & 1-tap toggle ── */
   let _ssStatus = null;
   function syncPrivacyStatusUI() {
-    const box = $m('#pfPrivacyStatus'), txt = $m('#pfPrivacyStatusText');
+    const box = $m('#pfPrivacyStatus'), txt = $m('#pfPrivacyStatusText'), rbtn = $m('#pfPrivacyReboot');
     if (!box || !txt) return;
     const anyOn = !!($m('#pfVpns')?.checked || $m('#pfHideDev')?.checked);
     box.classList.remove('is-live', 'is-reboot');
     let key = 'privacy_status_standby';
+    let showReboot = false;
     if (_ssStatus && (_ssStatus.alive || _ssStatus.preview)) {
       box.classList.add('is-live');
       key = 'privacy_status_live';
     } else if ((_ssStatus && _ssStatus.enabled) || anyOn) {
       box.classList.add('is-reboot');
       key = 'privacy_status_reboot';
+      showReboot = !!(_ssStatus && _ssStatus.enabled && !_ssStatus.preview && COPG.hasBridge && COPG.hasBridge());
     }
     txt.dataset.i18n = key;
     txt.textContent = I18N.t(key);
+    if (rbtn) rbtn.hidden = !showReboot;
   }
   function syncPrivacyUI() {
-    const vpnCb = $m('#pfVpns'), devCb = $m('#pfHideDev');
+    const vpnCb = $m('#pfVpns'), aggCb = $m('#pfVpnAgg'), devCb = $m('#pfHideDev');
     if (!vpnCb || !devCb) return;
     const vOn = !!vpnCb.checked, dOn = !!devCb.checked;
+    if (!vOn && aggCb) aggCb.checked = false;
+    const aggOn = !!(vOn && aggCb && aggCb.checked);
     const cnt = (vOn ? 1 : 0) + (dOn ? 1 : 0);
     $m('#pfPrivacyPanel')?.classList.toggle('has-active', cnt > 0);
     $m('#pfVpnsCard')?.classList.toggle('is-on', vOn);
+    $m('#pfVpnGroup')?.classList.toggle('has-sub', vOn);
+    const aggRow = $m('#pfVpnAggRow');
+    if (aggRow) {
+      aggRow.hidden = !vOn;
+      aggRow.classList.toggle('is-on', aggOn);
+    }
     $m('#pfHideDevCard')?.classList.toggle('is-on', dOn);
     const cntEl = $m('#pfPrivacyCount');
     if (cntEl) cntEl.textContent = cnt + '/2';
@@ -728,14 +755,26 @@
     } catch (_) {}
   }
   $m('#pfVpns')?.addEventListener('change', syncPrivacyUI);
+  $m('#pfVpnAgg')?.addEventListener('change', syncPrivacyUI);
   $m('#pfHideDev')?.addEventListener('change', syncPrivacyUI);
   $m('#pfPrivacyAll')?.addEventListener('click', () => {
-    const vpnCb = $m('#pfVpns'), devCb = $m('#pfHideDev');
+    const vpnCb = $m('#pfVpns'), aggCb = $m('#pfVpnAgg'), devCb = $m('#pfHideDev');
     if (!vpnCb || !devCb) return;
     const target = !(vpnCb.checked && devCb.checked);
     vpnCb.checked = target;
+    if (!target && aggCb) aggCb.checked = false;
     devCb.checked = target;
     syncPrivacyUI();
+  });
+  $m('#pfPrivacyReboot')?.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation();
+    confirm({
+      title: I18N.t('privacy_reboot_title'),
+      message: I18N.t('privacy_reboot_msg'),
+      okLabel: I18N.t('privacy_reboot_ok'),
+      danger: true,
+      onOk: async () => { if (COPG.rebootDevice) await COPG.rebootDevice(); },
+    });
   });
 
   // AID ⓘ is DYNAMIC: it previews the exact id this app will read (seed + package,
@@ -778,7 +817,8 @@
       $m('#pfDab').checked      = !!pkg.dab;
       $m('#pfKso').checked      = !!pkg.kso;
       $m('#pfNolog').checked    = !!pkg.nolog;
-      $m('#pfVpns').checked     = !!pkg.vpns;
+      $m('#pfVpns').checked     = !!(pkg.vpns || pkg.vpnAgg);
+      $m('#pfVpnAgg').checked   = !!pkg.vpnAgg;
       $m('#pfHideDev').checked  = !!pkg.hideDev;
       setCpuSelection(pkg.cpuModel || '');
       setGpuSelection(pkg.gpuModel || '');
@@ -787,6 +827,7 @@
       setType('device');
       populateDeviceSelect(null);
       $m('#pfVpns').checked     = false;
+      $m('#pfVpnAgg').checked   = false;
       $m('#pfHideDev').checked  = false;
       setCpuSelection('');
       setGpuSelection('');
@@ -840,6 +881,7 @@
       kso: $m('#pfKso').checked,
       nolog: $m('#pfNolog').checked,
       vpns: $m('#pfVpns').checked,
+      vpnAgg: $m('#pfVpns').checked && $m('#pfVpnAgg').checked,
       hideDev: $m('#pfHideDev').checked,
     }, editingPkg);
 

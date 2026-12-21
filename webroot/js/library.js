@@ -82,7 +82,7 @@ function pkgMatchesFilter(p) {
   const set = installedSet();
   switch (LibQuery.pkgFilter) {
     case 'installed': return set.has(p.clean);
-    case 'vpns':      return !!p.vpns;
+    case 'vpns':      return !!(p.vpns || p.vpnAgg);
     case 'hidedev':   return !!p.hideDev;
     case 'blocked':   return p.type === 'blocked' || p.blocked;
     case 'cpu_only':  return p.type === 'cpu_only';
@@ -202,7 +202,8 @@ function renderPackages() {
     if (pkg.blocked)     chips.appendChild(chip('chip--blocked', I18N.t('tag_block')));
     if (pkg.cow)         chips.appendChild(chip('chip--cow', I18N.t('tag_cow')));
     // privacy shield tags — standout gradient shield chips
-    if (pkg.vpns)        chips.appendChild(chipIcon('chip--vpns', SVG_SHIELD_VPN, I18N.t('tag_vpns')));
+    if (pkg.vpnAgg)      chips.appendChild(chipIcon('chip--vpns', SVG_SHIELD_VPN, I18N.t('tag_vpnn')));
+    else if (pkg.vpns)   chips.appendChild(chipIcon('chip--vpns', SVG_SHIELD_VPN, I18N.t('tag_vpns')));
     if (pkg.hideDev)     chips.appendChild(chipIcon('chip--hidedev', SVG_SHIELD_DEV, I18N.t('tag_hidedev')));
     // tweak tags — muted shared style so they read as a group, not as loud as spoof chips
     if (pkg.dnd)         chips.appendChild(chip('chip--tweak', I18N.t('tag_dnd')));

@@ -229,6 +229,7 @@ I18N.register('vi', {
   tag_kso:     'Luôn sáng màn',
   tag_nolog:   'Tắt Log',
   tag_vpns:    'Ẩn VPN',
+  tag_vpnn:    'Ẩn VPN+',
   tag_hidedev: 'Ẩn USB Debug',
 
   /* Device modal */
@@ -299,8 +300,14 @@ I18N.register('vi', {
   privacy_status_live:    'Khiên hệ thống đang chạy · Áp dụng tức thì',
   privacy_status_reboot:  'Khởi động lại 1 lần để kích hoạt khiên hệ thống',
   privacy_status_standby: 'Tự động kích hoạt khi bấm Lưu',
+  privacy_reboot_btn:     'Khởi động lại',
+  privacy_reboot_title:   'Khởi động lại máy?',
+  privacy_reboot_msg:     'Khởi động lại 1 lần để kích hoạt hook system_server cho Ẩn VPN (:vpns) và Ẩn Nhà phát triển (:hidedev).',
+  privacy_reboot_ok:      'Khởi động lại ngay',
   pkg_t_vpns:             'Ẩn VPN',
-  pkg_t_vpns_sub:         'Giấu trạng thái VPN & giao diện mạng tun/ppp với app',
+  pkg_t_vpns_sub:         'Chế độ an toàn qua system_server · Phù hợp app ngân hàng',
+  pkg_t_vpnn:             'Ẩn sâu (Trong app + Native)',
+  pkg_t_vpnn_sub:         'Ẩn tun0, LinkProperties & native getifaddrs · Có tác dụng ngay',
   pkg_t_hidedev:          'Ẩn Nhà phát triển & USB Debug',
   pkg_t_hidedev_sub:      'Giấu Tùy chọn nhà phát triển, ADB & Gỡ lỗi Wi‑Fi',
 
@@ -326,8 +333,10 @@ I18N.register('vi', {
   info_kso_msg:       'Ngăn màn hình tự tắt trong khi mở game. Tự khôi phục khi thoát.',
   info_nolog_title:   'Tắt ghi log hệ thống',
   info_nolog_msg:     'Tạm dừng thu thập log hệ thống khi chơi game để nhẹ máy hơn. Tự bật lại khi thoát.',
-  info_vpns_title:    'Ẩn VPN (:vpns)',
-  info_vpns_msg:      'Giấu hoàn toàn kết nối VPN đang bật với ứng dụng này — loại bỏ cờ TRANSPORT_VPN từ ConnectivityManager và ẩn giao diện mạng tun/ppp thông qua hook system_server của COPG. Rất hữu ích cho app ngân hàng, ví điện tử và app chặn VPN.',
+  info_vpns_title:    'Ẩn VPN — An toàn (:vpns)',
+  info_vpns_msg:      'Chạy bên trong system_server (không chèn code vào bộ nhớ app, an toàn cho app ngân hàng/pairip). Xóa cờ TRANSPORT_VPN sau khi khởi động lại 1 lần. Lưu ý: chế độ này KHÔNG ẩn LinkProperties (tun0) hay native getifaddrs() — hãy bật thêm "Ẩn sâu (:vpnn)" bên dưới nếu app kiểm tra gắt như VPN Detector.',
+  info_vpnn_title:    'Ẩn sâu — Trong app + Native (:vpnn)',
+  info_vpnn_msg:      'Ẩn VPN toàn diện và có tác dụng NGAY LẬP TỨC không cần khởi động lại: hook cả tầng Java trong app (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) LẪN hook native getifaddrs() để giấu hoàn toàn tun0/ppp0. Chuyên trị VPN Detector và app kiểm tra gắt. Nên TẮT với app ngân hàng/pairip hay quét bộ nhớ.',
   info_hidedev_title: 'Ẩn Tùy chọn nhà phát triển & USB Debug (:hidedev)',
   info_hidedev_msg:   'Khiến ứng dụng này luôn thấy Tùy chọn nhà phát triển, Gỡ lỗi USB (ADB) và Gỡ lỗi không dây đang TẮT (0) — xử lý cả bộ nhớ đệm Settings trong app lẫn truy vấn trực tiếp SettingsProvider qua system_server. Rất hữu ích cho app ngân hàng và ví điện tử.',
 

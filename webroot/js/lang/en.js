@@ -229,6 +229,7 @@ I18N.register('en', {
   tag_kso:      'Screen On',
   tag_nolog:    'No Log',
   tag_vpns:     'Hide VPN',
+  tag_vpnn:     'Hide VPN+',
   tag_hidedev:  'Hide Dev',
 
   /* Device modal */
@@ -299,8 +300,14 @@ I18N.register('en', {
   privacy_status_live:    'System Shield Live · Applies instantly',
   privacy_status_reboot:  'Reboot once to activate System Shield',
   privacy_status_standby: 'Auto-arms on save',
+  privacy_reboot_btn:     'Reboot',
+  privacy_reboot_title:   'Reboot device?',
+  privacy_reboot_msg:     'Reboot once to arm COPG’s system_server hooks for Hide VPN (:vpns) and Hide Dev Options (:hidedev).',
+  privacy_reboot_ok:      'Reboot now',
   pkg_t_vpns:             'Hide VPN',
-  pkg_t_vpns_sub:         'Conceals active VPN transport & tun/ppp interfaces',
+  pkg_t_vpns_sub:         'Safe system_server hook · Strips TRANSPORT_VPN (banking safe)',
+  pkg_t_vpnn:             'Deep Hide (In-App + Native)',
+  pkg_t_vpnn_sub:         'Hides tun0, LinkProperties & native getifaddrs · Instant (no reboot)',
   pkg_t_hidedev:          'Hide Dev & USB Debug',
   pkg_t_hidedev_sub:      'Hides Developer Options, ADB & Wireless Debugging',
 
@@ -327,8 +334,10 @@ I18N.register('en', {
   info_kso_msg:        'Keeps the screen awake while this game is open, even if you don’t touch it — no more screen-off mid-match. Your normal timeout returns when you leave.',
   info_nolog_title:    'Disable Logging',
   info_nolog_msg:      'Pauses the system log collector while you game to free up a little CPU and storage. It turns back on by itself when you leave the game.',
-  info_vpns_title:     'Hide VPN (:vpns)',
-  info_vpns_msg:       'Hides active VPN connections from this app — spoofing ConnectivityManager NetworkCapabilities (removing TRANSPORT_VPN), NetworkInterface tun/ppp names, and system VPN queries via COPG’s system_server hook. Ideal for banking, payment, and anti-VPN apps.',
+  info_vpns_title:     'Hide VPN — Safe (:vpns)',
+  info_vpns_msg:       'Runs inside system_server (zero code loaded in the app, safe for banking & pairip). Strips TRANSPORT_VPN from ConnectivityService after 1 reboot. Note: does NOT hide LinkProperties (tun0) or native getifaddrs() — enable "Deep Hide (:vpnn)" below if an app like VPN Detector still sees tun0.',
+  info_vpnn_title:     'Deep Hide — In-App + Native (:vpnn)',
+  info_vpnn_msg:       'Full VPN concealment that works IMMEDIATELY without reboot: installs in-app Java hooks (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) PLUS an inline native getifaddrs() hook to hide tun0/ppp0 completely. Great for VPN Detector & strict apps. Keep OFF for banking/pairip apps that scan their own memory.',
   info_hidedev_title:  'Hide Dev Options & USB Debug (:hidedev)',
   info_hidedev_msg:    'Makes this app see Developer Options, USB Debugging (ADB), and Wireless Debugging as OFF (0) — covering both in-app Settings cache and direct SettingsProvider reads via system_server. Ideal for banking, e-wallet, and enterprise apps.',
 
