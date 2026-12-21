@@ -290,6 +290,8 @@
   let keyOrder = [];   // key insertion order
   let names    = {};   // list.json: cleanPkg -> display name
   let previewUnsaved = false;   // browser-preview edits not persisted
+  let _prevVpnsCount = 0;       // persisted :vpns count (detect 0 -> >=1 arming)
+  let _prevHidedevCount = 0;    // persisted :hidedev count (detect 0 -> >=1 arming)
 
   /* ─── Device key derivation ─── */
   const deviceKeyFromName = name => `PACKAGES_${name.trim().toUpperCase().replace(/ /g, '_')}_DEVICE`;
@@ -339,6 +341,8 @@
     try { names = listText ? JSON.parse(listText) : {}; }
     catch (_) { names = {}; }
     keyOrder = Object.keys(config);
+    _prevVpnsCount = tagTargets('vpns').length;
+    _prevHidedevCount = tagTargets('hidedev').length;
     return { ok: true };
   }
 
@@ -678,6 +682,8 @@
   const HIDEDEV_TARGETS_PATH = '/data/system/copg_hidedev.txt';
   const GLOBAL_PATH          = `${MODULE_DIR}/global.json`;
   const SS_HB_PATH           = '/data/system/copg_ss_hb';
+  const VPN_BG_PATH          = '/data/system/copg_vpn_bootguard';
+  const HIDEDEV_BG_PATH      = '/data/system/copg_hidedev_bootguard';
 
   function tagTargets(tag) {
     const set = new Set();
@@ -690,57 +696,118 @@
     return [...set];
   }
 
+  /* Probe system_server master + per-hook (:vpns / :hidedev) arming state in one shell call.
+     Each hook DEX (VpnHook, HidedevHook) only loads at boot when sysserver=true AND at least
+     one package has that tag at boot time — so enabling :hidedev for the first time AFTER
+     :vpns was already armed still requires 1 reboot to load HidedevHook in system_server. */
+  async function probeSysServerRaw() {
+    const cmd =
+      `cat '${shq(GLOBAL_PATH)}' 2>/dev/null; printf '\\n===S===\\n'; ` +
+      `cat /proc/sys/kernel/random/boot_id 2>/dev/null; printf '\\n===S===\\n'; ` +
+      `cat '${shq(SS_HB_PATH)}' 2>/dev/null; printf '\\n===S===\\n'; ` +
+      `if [ -f '${shq(VPN_BG_PATH)}' ]; then cat '${shq(VPN_BG_PATH)}' 2>/dev/null; else echo __MISSING__; fi; printf '\\n===S===\\n'; ` +
+      `if [ -f '${shq(HIDEDEV_BG_PATH)}' ]; then cat '${shq(HIDEDEV_BG_PATH)}' 2>/dev/null; else echo __MISSING__; fi`;
+    const out = await execCommand(cmd).catch(() => '');
+    const parts = String(out || '').split('===S===');
+    let globalObj = {};
+    try {
+      const parsed = JSON.parse((parts[0] || '').trim());
+      if (isPlainObject(parsed)) globalObj = parsed;
+    } catch (_) {}
+    const bootId = (parts[1] || '').trim();
+    const hbTs = parseInt((parts[2] || '').trim(), 10);
+    const parseBg = s => {
+      const v = (s || '').trim();
+      if (!v || v === '__MISSING__') return { exists: false, val: 0 };
+      const n = parseInt(v, 10);
+      return { exists: true, val: isNaN(n) ? 0 : n };
+    };
+    const vpnBg = parseBg(parts[3]);
+    const hidedevBg = parseBg(parts[4]);
+    return { globalObj, bootId, hbTs, vpnBg, hidedevBg };
+  }
+
   /* Check whether the native system_server hook layer (used by :vpns & the
      SettingsProvider half of :hidedev) is currently armed and alive this boot. */
   async function getSysServerStatus() {
-    if (!hasBridge()) return { preview: true, alive: true, enabled: true };
+    if (!hasBridge()) {
+      return { preview: true, alive: true, enabled: true, vpnsArmed: true, hidedevArmed: true };
+    }
     let enabled = false;
-    let alive = null;
+    let alive = false;
+    let vpnsArmed = false;
+    let hidedevArmed = false;
     try {
-      const [gTxt, hbTxt] = await Promise.all([
-        execCommand(`cat '${shq(GLOBAL_PATH)}' 2>/dev/null`).catch(() => ''),
-        execCommand(`cat '${shq(SS_HB_PATH)}' 2>/dev/null`).catch(() => ''),
-      ]);
-      if (gTxt && gTxt.trim()) {
-        try { enabled = !!JSON.parse(gTxt).sysserver; } catch (_) {}
-      }
-      const ts = parseInt((hbTxt || '').trim(), 10);
-      if (!isNaN(ts) && ts > 0) {
-        alive = (Math.floor(Date.now() / 1000) - ts) < 120;
-      } else {
-        alive = false;
-      }
+      const { globalObj: g, bootId, hbTs, vpnBg, hidedevBg } = await probeSysServerRaw();
+      enabled = !!g.sysserver;
+      const ssPending = !!(bootId && g.ss_boot && g.ss_boot === bootId);
+      const hbFresh = !isNaN(hbTs) && hbTs > 0 && (Math.floor(Date.now() / 1000) - hbTs) < 120;
+      alive = enabled && hbFresh && !ssPending;
+      const vpnsPending = !!(bootId && g.vpns_boot && g.vpns_boot === bootId);
+      const hidedevPending = !!(bootId && g.hidedev_boot && g.hidedev_boot === bootId);
+      vpnsArmed = alive && vpnBg.exists && vpnBg.val < 3 && !vpnsPending;
+      hidedevArmed = alive && hidedevBg.exists && hidedevBg.val < 3 && !hidedevPending;
     } catch (_) {}
-    return { preview: false, alive, enabled };
+    return { preview: false, alive, enabled, vpnsArmed, hidedevArmed };
   }
 
-  /* Ensure global.json has sysserver=true when at least one app uses :vpns or :hidedev
-     (merges cleanly without disturbing any other keys in global.json). */
-  async function ensureSysServerEnabled() {
-    if (!hasBridge()) return false;
+  /* Ensure global.json has sysserver=true and track per-hook boot stamps when :vpns or
+     :hidedev is newly armed (0 -> >=1 apps or hook DEX not yet loaded this boot).
+     Returns { needsReboot, reason: 'hidedev'|'vpns'|'both'|'' }. */
+  async function ensureSysServerEnabled(opts) {
+    const o = opts || {};
+    const needVpns = !!o.needVpns;
+    const needHidedev = !!o.needHidedev;
+    const prevVpns = o.prevVpns || 0;
+    const prevHidedev = o.prevHidedev || 0;
+    if (!hasBridge() || (!needVpns && !needHidedev)) return { needsReboot: false, reason: '' };
     try {
-      let obj = {};
-      try {
-        const raw = await execCommand(`cat '${shq(GLOBAL_PATH)}' 2>/dev/null`);
-        if (raw && raw.trim()) {
-          const parsed = JSON.parse(raw);
-          if (isPlainObject(parsed)) obj = parsed;
-        }
-      } catch (_) {}
-      if (obj.sysserver === true) return false;
-      obj.sysserver = true;
-      try {
-        const bid = (await execCommand('cat /proc/sys/kernel/random/boot_id 2>/dev/null')).trim();
+      const { globalObj: obj, bootId: bid, vpnBg, hidedevBg } = await probeSysServerRaw();
+      let dirty = false;
+      let vpnsNeedsReboot = false;
+      let hidedevNeedsReboot = false;
+
+      if (obj.sysserver !== true) {
+        obj.sysserver = true;
         if (bid) obj.ss_boot = bid;
-      } catch (_) {}
-      const body = JSON.stringify(obj, null, 2) + '\n';
-      await writeFileAtomic(GLOBAL_PATH, body);
-      try {
-        await execCommand(`chmod 0644 '${shq(GLOBAL_PATH)}' 2>/dev/null`);
-        await execCommand(`chcon u:object_r:system_file:s0 '${shq(GLOBAL_PATH)}' 2>/dev/null`);
-      } catch (_) {}
-      return true;
-    } catch (_) { return false; }
+        dirty = true;
+        if (needVpns) vpnsNeedsReboot = true;
+        if (needHidedev) hidedevNeedsReboot = true;
+      } else if (bid && obj.ss_boot === bid) {
+        if (needVpns) vpnsNeedsReboot = true;
+        if (needHidedev) hidedevNeedsReboot = true;
+      }
+
+      if (needVpns) {
+        const newlyArmed = !vpnBg.exists || prevVpns === 0;
+        if (newlyArmed || (bid && obj.vpns_boot === bid)) {
+          vpnsNeedsReboot = true;
+          if (bid && obj.vpns_boot !== bid) { obj.vpns_boot = bid; dirty = true; }
+        }
+      }
+      if (needHidedev) {
+        const newlyArmed = !hidedevBg.exists || prevHidedev === 0;
+        if (newlyArmed || (bid && obj.hidedev_boot === bid)) {
+          hidedevNeedsReboot = true;
+          if (bid && obj.hidedev_boot !== bid) { obj.hidedev_boot = bid; dirty = true; }
+        }
+      }
+
+      if (dirty) {
+        const body = JSON.stringify(obj, null, 2) + '\n';
+        await writeFileAtomic(GLOBAL_PATH, body);
+        try {
+          await execCommand(`chmod 0644 '${shq(GLOBAL_PATH)}' 2>/dev/null`);
+          await execCommand(`chcon u:object_r:system_file:s0 '${shq(GLOBAL_PATH)}' 2>/dev/null`);
+        } catch (_) {}
+      }
+
+      const needsReboot = vpnsNeedsReboot || hidedevNeedsReboot;
+      const reason = (vpnsNeedsReboot && hidedevNeedsReboot) ? 'both'
+        : hidedevNeedsReboot ? 'hidedev'
+        : vpnsNeedsReboot ? 'vpns' : '';
+      return { needsReboot, reason };
+    } catch (_) { return { needsReboot: false, reason: '' }; }
   }
 
   async function rebootDevice() {
@@ -823,14 +890,24 @@
     }
 
     let sysserverNewlyArmed = false;
+    let needsRebootReason = '';
     if (vpnsList.length || hidedevList.length) {
-      sysserverNewlyArmed = await ensureSysServerEnabled();
+      const armRes = await ensureSysServerEnabled({
+        needVpns: vpnsList.length > 0,
+        needHidedev: hidedevList.length > 0,
+        prevVpns: _prevVpnsCount,
+        prevHidedev: _prevHidedevCount,
+      });
+      sysserverNewlyArmed = !!(armRes && armRes.needsReboot);
+      needsRebootReason = (armRes && armRes.reason) || '';
     }
+    _prevVpnsCount = vpnsList.length;
+    _prevHidedevCount = hidedevList.length;
 
     if (Array.isArray(affectedPkgs) && affectedPkgs.length) {
-      forceStopPackages(affectedPkgs);
+      await forceStopPackages(affectedPkgs);
     }
-    return { saved: true, sysserverNewlyArmed };
+    return { saved: true, sysserverNewlyArmed, needsRebootReason };
   }
 
   function exportText() { return { config: serializeConfig(), list: JSON.stringify(names, null, 2) }; }

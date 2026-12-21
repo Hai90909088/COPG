@@ -246,8 +246,9 @@ async function persistAndRefresh(successMsg, affectedPkgs) {
       if (window.logEvent) logEvent('Preview mode — not written to device.', 'warn');
     } else {
       if (res && res.sysserverNewlyArmed) {
-        showToast(I18N.t('toast_sysserver_reboot'));
-        if (window.logEvent) logEvent('Armed system_server Privacy Shield — reboot once to activate live hooks.', 'warn');
+        const toastKey = res.needsRebootReason === 'hidedev' ? 'toast_hidedev_reboot' : 'toast_sysserver_reboot';
+        showToast(I18N.t(toastKey));
+        if (window.logEvent) logEvent('Armed system_server Privacy Shield (' + (res.needsRebootReason || 'sysserver') + ') — reboot once to activate live hooks.', 'warn');
       } else if (successMsg) {
         showToast(successMsg);
       }

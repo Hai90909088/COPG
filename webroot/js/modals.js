@@ -703,17 +703,35 @@
   function syncPrivacyStatusUI() {
     const box = $m('#pfPrivacyStatus'), txt = $m('#pfPrivacyStatusText'), rbtn = $m('#pfPrivacyReboot');
     if (!box || !txt) return;
-    const anyOn = !!($m('#pfVpns')?.checked || $m('#pfHideDev')?.checked);
+    const vOn = !!$m('#pfVpns')?.checked;
+    const dOn = !!$m('#pfHideDev')?.checked;
+    const anyOn = vOn || dOn;
     box.classList.remove('is-live', 'is-reboot');
     let key = 'privacy_status_standby';
     let showReboot = false;
-    if (_ssStatus && (_ssStatus.alive || _ssStatus.preview)) {
+    if (_ssStatus && _ssStatus.preview) {
       box.classList.add('is-live');
       key = 'privacy_status_live';
-    } else if ((_ssStatus && _ssStatus.enabled) || anyOn) {
+    } else if (_ssStatus) {
+      const vpnsPending = vOn && !_ssStatus.vpnsArmed;
+      const hidedevPending = dOn && !_ssStatus.hidedevArmed;
+      const anyCheckedPending = vpnsPending || hidedevPending;
+      if (anyOn && !anyCheckedPending && _ssStatus.alive) {
+        box.classList.add('is-live');
+        key = 'privacy_status_live';
+      } else if (!anyOn && _ssStatus.alive) {
+        box.classList.add('is-live');
+        key = 'privacy_status_live';
+      } else if (anyCheckedPending || (_ssStatus.enabled && !_ssStatus.alive)) {
+        box.classList.add('is-reboot');
+        key = (hidedevPending && !vpnsPending && _ssStatus.alive)
+          ? 'privacy_status_reboot_hidedev'
+          : 'privacy_status_reboot';
+        showReboot = !!(_ssStatus.enabled && COPG.hasBridge && COPG.hasBridge());
+      }
+    } else if (anyOn) {
       box.classList.add('is-reboot');
       key = 'privacy_status_reboot';
-      showReboot = !!(_ssStatus && _ssStatus.enabled && !_ssStatus.preview && COPG.hasBridge && COPG.hasBridge());
     }
     txt.dataset.i18n = key;
     txt.textContent = I18N.t(key);

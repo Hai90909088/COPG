@@ -298,8 +298,9 @@ I18N.register('en', {
   privacy_enable_all:     'Shield All',
   privacy_clear_all:      'Clear All',
   privacy_status_live:    'System Shield Live · Applies instantly',
-  privacy_status_reboot:  'Reboot once to activate System Shield',
-  privacy_status_standby: 'Auto-arms on save',
+  privacy_status_reboot:         'Reboot once to activate System Shield',
+  privacy_status_reboot_hidedev: 'Reboot once to arm Hide USB Debug',
+  privacy_status_standby:        'Auto-arms on save',
   privacy_reboot_btn:     'Reboot',
   privacy_reboot_title:   'Reboot device?',
   privacy_reboot_msg:     'Reboot once to arm COPG’s system_server hooks for Hide VPN (:vpns) and Hide Dev Options (:hidedev).',
@@ -339,7 +340,7 @@ I18N.register('en', {
   info_vpnn_title:     'Deep Hide — In-App + Native (:vpnn)',
   info_vpnn_msg:       'Full VPN concealment that works IMMEDIATELY without reboot: installs in-app Java hooks (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) PLUS an inline native getifaddrs() hook to hide tun0/ppp0 completely. Great for VPN Detector & strict apps. Keep OFF for banking/pairip apps that scan their own memory.',
   info_hidedev_title:  'Hide Dev Options & USB Debug (:hidedev)',
-  info_hidedev_msg:    'Makes this app see Developer Options, USB Debugging (ADB), and Wireless Debugging as OFF (0) — covering both in-app Settings cache and direct SettingsProvider reads via system_server. Ideal for banking, e-wallet, and enterprise apps.',
+  info_hidedev_msg:    'Makes this app see Developer Options, USB Debugging (ADB), and Wireless Debugging as OFF (0) — covering in-app Settings cache, USB debug system properties (sys.usb.config, init.svc.adbd, …), and direct SettingsProvider reads via system_server. The FIRST time you enable :hidedev requires 1 reboot so system_server loads HidedevHook (adding more apps afterwards applies immediately).',
 
   /* Buttons */
   btn_cancel: 'Cancel',
@@ -368,4 +369,5 @@ I18N.register('en', {
   toast_preview_only:    'Preview only — not saved to device',
   toast_save_failed:     'Save failed',
   toast_sysserver_reboot:'Saved! Reboot once to activate Privacy Shield',
+  toast_hidedev_reboot:  'Saved! Reboot once to arm Hide USB Debug hook',
 });

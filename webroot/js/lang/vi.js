@@ -298,8 +298,9 @@ I18N.register('vi', {
   privacy_enable_all:     'Bật cả 2',
   privacy_clear_all:      'Tắt hết',
   privacy_status_live:    'Khiên hệ thống đang chạy · Áp dụng tức thì',
-  privacy_status_reboot:  'Khởi động lại 1 lần để kích hoạt khiên hệ thống',
-  privacy_status_standby: 'Tự động kích hoạt khi bấm Lưu',
+  privacy_status_reboot:         'Khởi động lại 1 lần để kích hoạt khiên hệ thống',
+  privacy_status_reboot_hidedev: 'Khởi động lại 1 lần để kích hoạt Ẩn USB Debug',
+  privacy_status_standby:        'Tự động kích hoạt khi bấm Lưu',
   privacy_reboot_btn:     'Khởi động lại',
   privacy_reboot_title:   'Khởi động lại máy?',
   privacy_reboot_msg:     'Khởi động lại 1 lần để kích hoạt hook system_server cho Ẩn VPN (:vpns) và Ẩn Nhà phát triển (:hidedev).',
@@ -338,7 +339,7 @@ I18N.register('vi', {
   info_vpnn_title:    'Ẩn sâu — Trong app + Native (:vpnn)',
   info_vpnn_msg:      'Ẩn VPN toàn diện và có tác dụng NGAY LẬP TỨC không cần khởi động lại: hook cả tầng Java trong app (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) LẪN hook native getifaddrs() để giấu hoàn toàn tun0/ppp0. Chuyên trị VPN Detector và app kiểm tra gắt. Nên TẮT với app ngân hàng/pairip hay quét bộ nhớ.',
   info_hidedev_title: 'Ẩn Tùy chọn nhà phát triển & USB Debug (:hidedev)',
-  info_hidedev_msg:   'Khiến ứng dụng này luôn thấy Tùy chọn nhà phát triển, Gỡ lỗi USB (ADB) và Gỡ lỗi không dây đang TẮT (0) — xử lý cả bộ nhớ đệm Settings trong app lẫn truy vấn trực tiếp SettingsProvider qua system_server. Rất hữu ích cho app ngân hàng và ví điện tử.',
+  info_hidedev_msg:   'Khiến ứng dụng này luôn thấy Tùy chọn nhà phát triển, Gỡ lỗi USB (ADB) và Gỡ lỗi không dây đang TẮT (0) — xử lý cả bộ nhớ đệm Settings trong app, system property USB (sys.usb.config, init.svc.adbd, …) lẫn truy vấn trực tiếp SettingsProvider qua system_server. Lần ĐẦU TIÊN bật :hidedev cần khởi động lại máy 1 lần để nạp HidedevHook vào system_server (từ lần sau bật thêm app sẽ có tác dụng ngay).',
 
   /* Buttons */
   btn_cancel: 'Hủy',
@@ -367,4 +368,5 @@ I18N.register('vi', {
   toast_preview_only:    'Chỉ xem trước — chưa lưu vào thiết bị',
   toast_save_failed:     'Lưu thất bại',
   toast_sysserver_reboot:'Đã lưu! Khởi động lại máy 1 lần để kích hoạt Lá chắn Ẩn danh',
+  toast_hidedev_reboot:  'Đã lưu! Khởi động lại máy 1 lần để nạp hook Ẩn USB Debug',
 });
