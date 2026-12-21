@@ -229,6 +229,44 @@ jobs:
             mkdir -p "$STAGE/zygisk"
             cp -f .build/upstream/zygisk/*.so "$STAGE/zygisk/" 2>/dev/null || true
           fi
+
+          # Fix upstream arm64 getifaddrs() VPN hook bug: when a VPN interface (e.g. tun0)
+          # has a global IPv6 address (like Cloudflare WARP 2606:4700:...), stripping
+          # sa_family jumped straight to cur=cur->ifa_next and SKIPPED renaming tun0->dumm,
+          # leaving a bare IP-less `tun0` node exposed to native detectors (VPN Detector).
+          # Pattern-verified in-place fix: strips global IPv6 AND falls through to rename.
+          if [ -f "$STAGE/zygisk/arm64-v8a.so" ]; then
+            python3 - "$STAGE/zygisk/arm64-v8a.so" << 'PYEOF'
+          import struct, sys
+
+          path = sys.argv[1]
+          with open(path, 'rb') as f:
+              data = bytearray(f.read())
+
+          orig_head = struct.pack('<10I',
+              0x1400005d, 0xb9400d09, 0x35000b69, 0xb9401109, 0x35000b29,
+              0xb9401509, 0x52a0200a, 0x32080129, 0x6b0a013f, 0x54000a81,
+          )
+          orig_tail = struct.pack('<3I', 0x54fff5c0, 0x7900011f, 0xf940039c)
+
+          new_head = struct.pack('<10I',
+              0x14000008, 0xb9400d09, 0x350000c9, 0xb9401109, 0x35000089,
+              0xb9401509, 0x12077929, 0x34000069, 0x7900011f, 0xd503201f,
+          )
+          new_tail = struct.pack('<3I', 0x54fff5c0, 0x17ffffab, 0xf940039c)
+
+          idx = data.find(orig_head)
+          if idx != -1 and data.find(orig_head, idx + 1) == -1 and data[idx + 0x170:idx + 0x17c] == orig_tail:
+              data[idx:idx + len(new_head)] = new_head
+              data[idx + 0x170:idx + 0x17c] = new_tail
+              with open(path, 'wb') as f:
+                  f.write(data)
+              print(f'Patched arm64-v8a.so getifaddrs() IPv6+VPN rename fallthrough at {hex(idx)}')
+          else:
+              print('Skip arm64-v8a.so getifaddrs() patch (pattern not found or already fixed upstream)')
+          PYEOF
+          fi
+
           cp -f .build/upstream/controller* "$STAGE/" 2>/dev/null || true
           cp -f .build/upstream/copg_lic* "$STAGE/" 2>/dev/null || true
           for f in wv.dex userprobe.dex share.sh global.json sepolicy.rule; do
