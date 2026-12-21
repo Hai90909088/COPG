@@ -137,6 +137,8 @@ I18N.register('en', {
   filter_user:     'User',
   filter_system:   'System',
   filter_installed:'Installed',
+  filter_vpns:     'Hide VPN',
+  filter_hidedev:  'Hide Dev',
   filter_with_cpu: 'With CPU',
   filter_gpu:      'GPU',
   filter_blocked:  'Blocked',
@@ -226,6 +228,8 @@ I18N.register('en', {
   tag_dab:      'Auto-Bright',
   tag_kso:      'Screen On',
   tag_nolog:    'No Log',
+  tag_vpns:     'Hide VPN',
+  tag_hidedev:  'Hide Dev',
 
   /* Device modal */
   dev_add_title:      'Add Device',
@@ -289,6 +293,16 @@ I18N.register('en', {
   pkg_t_dab:      'Disable Auto-Brightness',
   pkg_t_kso:      'Keep Screen On',
   pkg_t_nolog:    'Disable Logging',
+  pkg_sec_privacy:        'Privacy Shield',
+  privacy_enable_all:     'Shield All',
+  privacy_clear_all:      'Clear All',
+  privacy_status_live:    'System Shield Live · Applies instantly',
+  privacy_status_reboot:  'Reboot once to activate System Shield',
+  privacy_status_standby: 'Auto-arms on save',
+  pkg_t_vpns:             'Hide VPN',
+  pkg_t_vpns_sub:         'Conceals active VPN transport & tun/ppp interfaces',
+  pkg_t_hidedev:          'Hide Dev & USB Debug',
+  pkg_t_hidedev_sub:      'Hides Developer Options, ADB & Wireless Debugging',
 
 
   /* Toggle info popups (the ⓘ buttons) */
@@ -313,6 +327,10 @@ I18N.register('en', {
   info_kso_msg:        'Keeps the screen awake while this game is open, even if you don’t touch it — no more screen-off mid-match. Your normal timeout returns when you leave.',
   info_nolog_title:    'Disable Logging',
   info_nolog_msg:      'Pauses the system log collector while you game to free up a little CPU and storage. It turns back on by itself when you leave the game.',
+  info_vpns_title:     'Hide VPN (:vpns)',
+  info_vpns_msg:       'Hides active VPN connections from this app — spoofing ConnectivityManager NetworkCapabilities (removing TRANSPORT_VPN), NetworkInterface tun/ppp names, and system VPN queries via COPG’s system_server hook. Ideal for banking, payment, and anti-VPN apps.',
+  info_hidedev_title:  'Hide Dev Options & USB Debug (:hidedev)',
+  info_hidedev_msg:    'Makes this app see Developer Options, USB Debugging (ADB), and Wireless Debugging as OFF (0) — covering both in-app Settings cache and direct SettingsProvider reads via system_server. Ideal for banking, e-wallet, and enterprise apps.',
 
   /* Buttons */
   btn_cancel: 'Cancel',
@@ -340,4 +358,5 @@ I18N.register('en', {
   toast_package_deleted: 'Package deleted',
   toast_preview_only:    'Preview only — not saved to device',
   toast_save_failed:     'Save failed',
+  toast_sysserver_reboot:'Saved! Reboot once to activate Privacy Shield',
 });

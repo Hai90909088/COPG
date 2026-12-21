@@ -393,6 +393,8 @@
         dab: hasTag(raw, 'dab'),
         kso: hasTag(raw, 'kso'),
         nolog: hasTag(raw, 'nolog'),
+        vpns: hasTag(raw, 'vpns'),
+        hideDev: hasTag(raw, 'hidedev'),
         name: nameFor(c),
       });
     };
@@ -562,7 +564,7 @@
     // Build the tagged package string. Unified v7.8.x format writes cpu_only and
     // blocked entries into PACKAGES_THISDEVICE (with :cpu=<key> / :blocked) so the
     // native Zygisk module actually reads and applies them.
-    const KNOWN_TAGS = new Set(['with_cpu', 'blocked', 'cow', 'aid', 'dnd', 'dab', 'kso', 'nolog']);
+    const KNOWN_TAGS = new Set(['with_cpu', 'blocked', 'cow', 'aid', 'dnd', 'dab', 'kso', 'nolog', 'vpns', 'hidedev']);
     const prevRaw = (editing && editing.raw) ? editing.raw : '';
     const extraTags = tagsOf(prevRaw).filter(t => !KNOWN_TAGS.has(t) && t.indexOf('cpu=') !== 0 && t.indexOf('gpu=') !== 0);
 
@@ -585,6 +587,9 @@
       if (form.kso)       finalPkg = addTag(finalPkg, 'kso');
       if (form.nolog)     finalPkg = addTag(finalPkg, 'nolog');
     }
+    // Privacy Shield tags apply across all types (device, cpu_only, blocked — e.g. banking apps)
+    if (form.vpns)        finalPkg = addTag(finalPkg, 'vpns');
+    if (form.hideDev)     finalPkg = addTag(finalPkg, 'hidedev');
     // Preserve any unknown/future custom tags that were already on this entry
     extraTags.forEach(t => { finalPkg = addTag(finalPkg, t); });
 
@@ -666,7 +671,75 @@
     return JSON.stringify(ordered, null, 2);
   }
 
-  const SSAID_TARGETS_PATH = '/data/system/copg_ssaid.txt';
+  const SSAID_TARGETS_PATH   = '/data/system/copg_ssaid.txt';
+  const VPNS_TARGETS_PATH    = '/data/system/copg_vpns.txt';
+  const HIDEDEV_TARGETS_PATH = '/data/system/copg_hidedev.txt';
+  const GLOBAL_PATH          = `${MODULE_DIR}/global.json`;
+  const SS_HB_PATH           = '/data/system/copg_ss_hb';
+
+  function tagTargets(tag) {
+    const set = new Set();
+    for (const key of keyOrder) {
+      if (!key.startsWith('PACKAGES_') || key.endsWith('_DEVICE') || !Array.isArray(config[key])) continue;
+      for (const entry of config[key]) {
+        if (hasTag(entry, tag)) set.add(clean(entry));
+      }
+    }
+    return [...set];
+  }
+
+  /* Check whether the native system_server hook layer (used by :vpns & the
+     SettingsProvider half of :hidedev) is currently armed and alive this boot. */
+  async function getSysServerStatus() {
+    if (!hasBridge()) return { preview: true, alive: true, enabled: true };
+    let enabled = false;
+    let alive = null;
+    try {
+      const [gTxt, hbTxt] = await Promise.all([
+        execCommand(`cat '${shq(GLOBAL_PATH)}' 2>/dev/null`).catch(() => ''),
+        execCommand(`cat '${shq(SS_HB_PATH)}' 2>/dev/null`).catch(() => ''),
+      ]);
+      if (gTxt && gTxt.trim()) {
+        try { enabled = !!JSON.parse(gTxt).sysserver; } catch (_) {}
+      }
+      const ts = parseInt((hbTxt || '').trim(), 10);
+      if (!isNaN(ts) && ts > 0) {
+        alive = (Math.floor(Date.now() / 1000) - ts) < 120;
+      } else {
+        alive = false;
+      }
+    } catch (_) {}
+    return { preview: false, alive, enabled };
+  }
+
+  /* Ensure global.json has sysserver=true when at least one app uses :vpns or :hidedev
+     (merges cleanly without disturbing any other keys in global.json). */
+  async function ensureSysServerEnabled() {
+    if (!hasBridge()) return false;
+    try {
+      let obj = {};
+      try {
+        const raw = await execCommand(`cat '${shq(GLOBAL_PATH)}' 2>/dev/null`);
+        if (raw && raw.trim()) {
+          const parsed = JSON.parse(raw);
+          if (isPlainObject(parsed)) obj = parsed;
+        }
+      } catch (_) {}
+      if (obj.sysserver === true) return false;
+      obj.sysserver = true;
+      try {
+        const bid = (await execCommand('cat /proc/sys/kernel/random/boot_id 2>/dev/null')).trim();
+        if (bid) obj.ss_boot = bid;
+      } catch (_) {}
+      const body = JSON.stringify(obj, null, 2) + '\n';
+      await writeFileAtomic(GLOBAL_PATH, body);
+      try {
+        await execCommand(`chmod 0644 '${shq(GLOBAL_PATH)}' 2>/dev/null`);
+        await execCommand(`chcon u:object_r:system_file:s0 '${shq(GLOBAL_PATH)}' 2>/dev/null`);
+      } catch (_) {}
+      return true;
+    } catch (_) { return false; }
+  }
 
   function ssaidTargets() {
     const lines = [];
@@ -697,8 +770,13 @@
     const listStr = JSON.stringify(names, null, 2);
     if (!hasBridge()) { previewUnsaved = true; return { saved: false, preview: true }; }
 
-    const ssaidLines = ssaidTargets();
-    const ssaidBody  = ssaidLines.length ? ssaidLines.join('\n') + '\n' : '';
+    const toBody = arr => (arr.length ? arr.join('\n') + '\n' : '');
+    const ssaidBody   = toBody(ssaidTargets());
+    const vpnsList    = tagTargets('vpns');
+    const hidedevList = tagTargets('hidedev');
+    const vpnsBody    = toBody(vpnsList);
+    const hidedevBody = toBody(hidedevList);
+
     const wr = (path, body, ctx) =>
       `echo '${b64(body)}' | base64 -d > '${shq(path)}'\n` +
       `chmod 0644 '${shq(path)}' 2>/dev/null\n` +
@@ -707,7 +785,9 @@
     const batch =
       wr(CONFIG_PATH, cfgStr, 'system_file') +
       wr(LIST_PATH, listStr, 'system_file') +
-      wr(SSAID_TARGETS_PATH, ssaidBody, 'system_data_file');
+      wr(SSAID_TARGETS_PATH, ssaidBody, 'system_data_file') +
+      wr(VPNS_TARGETS_PATH, vpnsBody, 'system_data_file') +
+      wr(HIDEDEV_TARGETS_PATH, hidedevBody, 'system_data_file');
 
     try {
       await execCommand(batch);
@@ -715,21 +795,34 @@
       // Fallback for bridges that only accept single simple commands
       await writeFileAtomic(CONFIG_PATH, cfgStr);
       await writeFileAtomic(LIST_PATH, listStr);
-      try { await writeFileAtomic(SSAID_TARGETS_PATH, ssaidBody); } catch (__) {}
+      for (const [p, b] of [
+        [SSAID_TARGETS_PATH, ssaidBody],
+        [VPNS_TARGETS_PATH, vpnsBody],
+        [HIDEDEV_TARGETS_PATH, hidedevBody],
+      ]) {
+        try { await writeFileAtomic(p, b); } catch (__) {}
+      }
       try {
         await execCommand(`chmod 0644 '${shq(CONFIG_PATH)}'`);
         await execCommand(`chmod 0644 '${shq(LIST_PATH)}'`);
         await execCommand(`chcon u:object_r:system_file:s0 '${shq(CONFIG_PATH)}'`);
         await execCommand(`chcon u:object_r:system_file:s0 '${shq(LIST_PATH)}'`);
-        await execCommand(`chmod 0644 '${shq(SSAID_TARGETS_PATH)}'`);
-        await execCommand(`chcon u:object_r:system_data_file:s0 '${shq(SSAID_TARGETS_PATH)}'`);
+        for (const p of [SSAID_TARGETS_PATH, VPNS_TARGETS_PATH, HIDEDEV_TARGETS_PATH]) {
+          await execCommand(`chmod 0644 '${shq(p)}'`);
+          await execCommand(`chcon u:object_r:system_data_file:s0 '${shq(p)}'`);
+        }
       } catch (e) { console.warn('post-write chmod/chcon:', e); }
+    }
+
+    let sysserverNewlyArmed = false;
+    if (vpnsList.length || hidedevList.length) {
+      sysserverNewlyArmed = await ensureSysServerEnabled();
     }
 
     if (Array.isArray(affectedPkgs) && affectedPkgs.length) {
       forceStopPackages(affectedPkgs);
     }
-    return { saved: true };
+    return { saved: true, sysserverNewlyArmed };
   }
 
   function exportText() { return { config: serializeConfig(), list: JSON.stringify(names, null, 2) }; }
@@ -1455,7 +1548,7 @@
     // backup / restore
     backupConfig, listBackups, peekBackup, deleteBackup, restoreBackup, restoreFromText, inspectBackup, syncFromGitHub, saveLog,
     // system / device-environment info
-    getSystemInfo, readSysCache, setFullscreen,
+    getSystemInfo, readSysCache, setFullscreen, getSysServerStatus,
     // installed apps + icons (KSU API with pm fallback)
     getInstalledPackages, getSystemPackages, isInstalled, getAppLabel, listInstalledApps, enrichApps,
     fetchPlayIconUrl, fetchFdroidIconUrl, fetchAppIconUrl, batchFetchIcons, clearIconCache,

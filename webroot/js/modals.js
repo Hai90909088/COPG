@@ -14,6 +14,12 @@
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
   const WARN_SVG =
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+  const SHIELD_SVG =
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+  const VPN_SHIELD_SVG =
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/><line x1="4" y1="4" x2="20" y2="20"/></svg>`;
+  const DEV_SHIELD_SVG =
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/><line x1="14" y1="4" x2="10" y2="20"/><line x1="3" y1="3" x2="21" y2="21"/></svg>`;
 
   mount.insertAdjacentHTML('beforeend', `
     <!-- DEVICE MODAL -->
@@ -187,6 +193,50 @@
             <span class="trow__label"><span data-i18n="pkg_t_nolog">Disable Logging</span>
               <span class="trow__info" role="button" tabindex="0" data-info="nolog" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span></span>
             <span class="toggle"><input type="checkbox" id="pfNolog"><span class="toggle__track"><span class="toggle__thumb"></span></span></span></label>
+        </div>
+
+        <!-- Privacy Shield (applies to Device, CPU Only & Blocked apps) -->
+        <div class="privacy-panel" id="pfPrivacyPanel">
+          <div class="privacy-panel__head">
+            <div class="privacy-panel__crest">${SHIELD_SVG}</div>
+            <div class="privacy-panel__titles">
+              <div class="privacy-panel__title-row">
+                <span class="privacy-panel__title" data-i18n="pkg_sec_privacy">Privacy Shield</span>
+                <span class="privacy-panel__count" id="pfPrivacyCount">0/2</span>
+              </div>
+              <div class="privacy-panel__status" id="pfPrivacyStatus">
+                <span class="privacy-panel__dot"></span>
+                <span id="pfPrivacyStatusText" data-i18n="privacy_status_standby">Auto-arms on save</span>
+              </div>
+            </div>
+            <button type="button" class="privacy-all-btn" id="pfPrivacyAll" data-i18n="privacy_enable_all">Enable all</button>
+          </div>
+          <div class="privacy-cards">
+            <label class="pcard pcard--vpn" id="pfVpnsCard">
+              <span class="pcard__icon">${VPN_SHIELD_SVG}</span>
+              <span class="pcard__body">
+                <span class="pcard__title-row">
+                  <span class="pcard__title" data-i18n="pkg_t_vpns">Hide VPN</span>
+                  <span class="pcard__tag">:vpns</span>
+                  <span class="trow__info" role="button" tabindex="0" data-info="vpns" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span>
+                </span>
+                <span class="pcard__sub" data-i18n="pkg_t_vpns_sub">Conceals active VPN transport &amp; tun/ppp interfaces</span>
+              </span>
+              <span class="toggle"><input type="checkbox" id="pfVpns"><span class="toggle__track"><span class="toggle__thumb"></span></span></span>
+            </label>
+            <label class="pcard pcard--dev" id="pfHideDevCard">
+              <span class="pcard__icon">${DEV_SHIELD_SVG}</span>
+              <span class="pcard__body">
+                <span class="pcard__title-row">
+                  <span class="pcard__title" data-i18n="pkg_t_hidedev">Hide Dev &amp; USB Debug</span>
+                  <span class="pcard__tag">:hidedev</span>
+                  <span class="trow__info" role="button" tabindex="0" data-info="hidedev" data-i18n-attr="aria-label:info_aria" aria-label="What's this?">${INFO_SVG}</span>
+                </span>
+                <span class="pcard__sub" data-i18n="pkg_t_hidedev_sub">Hides Developer Options, ADB &amp; Wireless Debugging</span>
+              </span>
+              <span class="toggle"><input type="checkbox" id="pfHideDev"><span class="toggle__track"><span class="toggle__thumb"></span></span></span>
+            </label>
+          </div>
         </div>
 
         <div class="form-error" id="pfError" hidden></div>
@@ -619,15 +669,73 @@
     dab:      ['info_dab_title',      'info_dab_msg'],
     kso:      ['info_kso_title',      'info_kso_msg'],
     nolog:    ['info_nolog_title',    'info_nolog_msg'],
+    vpns:     ['info_vpns_title',     'info_vpns_msg'],
+    hidedev:  ['info_hidedev_title',  'info_hidedev_msg'],
   };
   function openInfo(el, e) {
     e.preventDefault(); e.stopPropagation();    // don't let the row's label toggle the checkbox
     const k = INFO_KEYS[el.dataset.info]; if (!k) return;
     info({ title: I18N.t(k[0]), message: I18N.t(k[1]) });
   }
-  $$('#pfToggles .trow__info').forEach(el => {
+  $$('#pfToggles .trow__info, #pfPrivacyPanel .trow__info').forEach(el => {
     el.addEventListener('click', e => openInfo(el, e));
     el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') openInfo(el, e); });
+  });
+
+  /* ── Privacy Shield (Hide VPN + Hide Dev/USB Debug) live state & 1-tap toggle ── */
+  let _ssStatus = null;
+  function syncPrivacyStatusUI() {
+    const box = $m('#pfPrivacyStatus'), txt = $m('#pfPrivacyStatusText');
+    if (!box || !txt) return;
+    const anyOn = !!($m('#pfVpns')?.checked || $m('#pfHideDev')?.checked);
+    box.classList.remove('is-live', 'is-reboot');
+    let key = 'privacy_status_standby';
+    if (_ssStatus && (_ssStatus.alive || _ssStatus.preview)) {
+      box.classList.add('is-live');
+      key = 'privacy_status_live';
+    } else if ((_ssStatus && _ssStatus.enabled) || anyOn) {
+      box.classList.add('is-reboot');
+      key = 'privacy_status_reboot';
+    }
+    txt.dataset.i18n = key;
+    txt.textContent = I18N.t(key);
+  }
+  function syncPrivacyUI() {
+    const vpnCb = $m('#pfVpns'), devCb = $m('#pfHideDev');
+    if (!vpnCb || !devCb) return;
+    const vOn = !!vpnCb.checked, dOn = !!devCb.checked;
+    const cnt = (vOn ? 1 : 0) + (dOn ? 1 : 0);
+    $m('#pfPrivacyPanel')?.classList.toggle('has-active', cnt > 0);
+    $m('#pfVpnsCard')?.classList.toggle('is-on', vOn);
+    $m('#pfHideDevCard')?.classList.toggle('is-on', dOn);
+    const cntEl = $m('#pfPrivacyCount');
+    if (cntEl) cntEl.textContent = cnt + '/2';
+    const allBtn = $m('#pfPrivacyAll');
+    if (allBtn) {
+      const isAll = cnt === 2;
+      allBtn.classList.toggle('is-all', isAll);
+      const key = isAll ? 'privacy_clear_all' : 'privacy_enable_all';
+      allBtn.dataset.i18n = key;
+      allBtn.textContent = I18N.t(key);
+    }
+    syncPrivacyStatusUI();
+  }
+  async function refreshPrivacyStatus() {
+    if (!COPG.getSysServerStatus) return;
+    try {
+      _ssStatus = await COPG.getSysServerStatus();
+      syncPrivacyStatusUI();
+    } catch (_) {}
+  }
+  $m('#pfVpns')?.addEventListener('change', syncPrivacyUI);
+  $m('#pfHideDev')?.addEventListener('change', syncPrivacyUI);
+  $m('#pfPrivacyAll')?.addEventListener('click', () => {
+    const vpnCb = $m('#pfVpns'), devCb = $m('#pfHideDev');
+    if (!vpnCb || !devCb) return;
+    const target = !(vpnCb.checked && devCb.checked);
+    vpnCb.checked = target;
+    devCb.checked = target;
+    syncPrivacyUI();
   });
 
   // AID ⓘ is DYNAMIC: it previews the exact id this app will read (seed + package,
@@ -670,12 +778,16 @@
       $m('#pfDab').checked      = !!pkg.dab;
       $m('#pfKso').checked      = !!pkg.kso;
       $m('#pfNolog').checked    = !!pkg.nolog;
+      $m('#pfVpns').checked     = !!pkg.vpns;
+      $m('#pfHideDev').checked  = !!pkg.hideDev;
       setCpuSelection(pkg.cpuModel || '');
       setGpuSelection(pkg.gpuModel || '');
     } else {
       form.reset();
       setType('device');
       populateDeviceSelect(null);
+      $m('#pfVpns').checked     = false;
+      $m('#pfHideDev').checked  = false;
       setCpuSelection('');
       setGpuSelection('');
     }
@@ -683,6 +795,8 @@
     if (COPG.getGpuModels) COPG.getGpuModels();
     syncAidAvail();                             // final gate after checkboxes are set
     syncCpuPick();
+    syncPrivacyUI();
+    refreshPrivacyStatus();
     openModal('packageModal');
   }
 
@@ -725,6 +839,8 @@
       dab: $m('#pfDab').checked,
       kso: $m('#pfKso').checked,
       nolog: $m('#pfNolog').checked,
+      vpns: $m('#pfVpns').checked,
+      hideDev: $m('#pfHideDev').checked,
     }, editingPkg);
 
     const affected = [cleanName];

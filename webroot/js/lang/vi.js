@@ -137,6 +137,8 @@ I18N.register('vi', {
   filter_user:      'Người dùng',
   filter_system:    'Hệ thống',
   filter_installed: 'Đã cài',
+  filter_vpns:      'Ẩn VPN',
+  filter_hidedev:   'Ẩn USB Debug',
   filter_with_cpu:  'Giả lập CPU',
   filter_gpu:       'GPU',
   filter_blocked:   'Đã chặn',
@@ -226,6 +228,8 @@ I18N.register('vi', {
   tag_dab:     'Tắt tự sáng',
   tag_kso:     'Luôn sáng màn',
   tag_nolog:   'Tắt Log',
+  tag_vpns:    'Ẩn VPN',
+  tag_hidedev: 'Ẩn USB Debug',
 
   /* Device modal */
   dev_add_title:        'Thêm thiết bị',
@@ -289,6 +293,16 @@ I18N.register('vi', {
   pkg_t_dab:        'Tắt độ sáng tự động',
   pkg_t_kso:        'Giữ màn hình luôn sáng',
   pkg_t_nolog:      'Tắt ghi log hệ thống',
+  pkg_sec_privacy:        'Lá chắn Ẩn danh',
+  privacy_enable_all:     'Bật cả 2',
+  privacy_clear_all:      'Tắt hết',
+  privacy_status_live:    'Khiên hệ thống đang chạy · Áp dụng tức thì',
+  privacy_status_reboot:  'Khởi động lại 1 lần để kích hoạt khiên hệ thống',
+  privacy_status_standby: 'Tự động kích hoạt khi bấm Lưu',
+  pkg_t_vpns:             'Ẩn VPN',
+  pkg_t_vpns_sub:         'Giấu trạng thái VPN & giao diện mạng tun/ppp với app',
+  pkg_t_hidedev:          'Ẩn Nhà phát triển & USB Debug',
+  pkg_t_hidedev_sub:      'Giấu Tùy chọn nhà phát triển, ADB & Gỡ lỗi Wi‑Fi',
 
   /* Toggle info */
   info_aria:          'Đây là gì?',
@@ -312,6 +326,10 @@ I18N.register('vi', {
   info_kso_msg:       'Ngăn màn hình tự tắt trong khi mở game. Tự khôi phục khi thoát.',
   info_nolog_title:   'Tắt ghi log hệ thống',
   info_nolog_msg:     'Tạm dừng thu thập log hệ thống khi chơi game để nhẹ máy hơn. Tự bật lại khi thoát.',
+  info_vpns_title:    'Ẩn VPN (:vpns)',
+  info_vpns_msg:      'Giấu hoàn toàn kết nối VPN đang bật với ứng dụng này — loại bỏ cờ TRANSPORT_VPN từ ConnectivityManager và ẩn giao diện mạng tun/ppp thông qua hook system_server của COPG. Rất hữu ích cho app ngân hàng, ví điện tử và app chặn VPN.',
+  info_hidedev_title: 'Ẩn Tùy chọn nhà phát triển & USB Debug (:hidedev)',
+  info_hidedev_msg:   'Khiến ứng dụng này luôn thấy Tùy chọn nhà phát triển, Gỡ lỗi USB (ADB) và Gỡ lỗi không dây đang TẮT (0) — xử lý cả bộ nhớ đệm Settings trong app lẫn truy vấn trực tiếp SettingsProvider qua system_server. Rất hữu ích cho app ngân hàng và ví điện tử.',
 
   /* Buttons */
   btn_cancel: 'Hủy',
@@ -339,4 +357,5 @@ I18N.register('vi', {
   toast_package_deleted: 'Đã xóa ứng dụng',
   toast_preview_only:    'Chỉ xem trước — chưa lưu vào thiết bị',
   toast_save_failed:     'Lưu thất bại',
+  toast_sysserver_reboot:'Đã lưu! Khởi động lại máy 1 lần để kích hoạt Lá chắn Ẩn danh',
 });

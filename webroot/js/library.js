@@ -10,7 +10,7 @@ const LibQuery = {
   devices: '', packages: '',
   devSort: 'default',  // default | name | apps | brand
   pkgSort: 'default',  // default | name | type | installed
-  pkgFilter: 'all',    // all | installed | blocked | cpu_only
+  pkgFilter: 'all',    // all | installed | vpns | hidedev | with_cpu | gpu | blocked | cpu_only
 };
 
 const installedSet = () => (window.COPG && COPG.installedSet) ? COPG.installedSet : new Set();
@@ -46,8 +46,11 @@ const SVG_EDIT  = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
 const SVG_TRASH = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
 const SVG_PHONE = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="5" y="2" width="14" height="20" rx="2"/><circle cx="12" cy="17" r="1" fill="currentColor"/></svg>`;
 const SVG_SORT  = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12M3 12h9M3 18h6"/><path d="M17 8V5m0 0 2.5 2.5M17 5l-2.5 2.5"/><path d="M17 16v3m0 0 2.5-2.5M17 19l-2.5-2.5"/></svg>`;
+const SVG_SHIELD_VPN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`;
+const SVG_SHIELD_DEV = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 8 3 12 7 16"/><polyline points="17 8 21 12 17 16"/><line x1="4" y1="4" x2="20" y2="20"/></svg>`;
 
 const chip = (cls, text) => { const s = document.createElement('span'); s.className = 'chip ' + cls; s.textContent = text; return s; };
+const chipIcon = (cls, svg, text) => { const s = document.createElement('span'); s.className = 'chip ' + cls; s.innerHTML = svg; s.appendChild(document.createTextNode(text)); return s; };
 
 /* ─── Sort / filter definitions ─── */
 const SORT_OPTS = {
@@ -79,6 +82,8 @@ function pkgMatchesFilter(p) {
   const set = installedSet();
   switch (LibQuery.pkgFilter) {
     case 'installed': return set.has(p.clean);
+    case 'vpns':      return !!p.vpns;
+    case 'hidedev':   return !!p.hideDev;
     case 'blocked':   return p.type === 'blocked' || p.blocked;
     case 'cpu_only':  return p.type === 'cpu_only';
     case 'with_cpu':  return !!p.with_cpu;
@@ -196,6 +201,9 @@ function renderPackages() {
     if (pkg.gpuModel)    chips.appendChild(chip('chip--gpu', (COPG.gpuModelName ? COPG.gpuModelName(pkg.gpuModel) : pkg.gpuModel)));
     if (pkg.blocked)     chips.appendChild(chip('chip--blocked', I18N.t('tag_block')));
     if (pkg.cow)         chips.appendChild(chip('chip--cow', I18N.t('tag_cow')));
+    // privacy shield tags — standout gradient shield chips
+    if (pkg.vpns)        chips.appendChild(chipIcon('chip--vpns', SVG_SHIELD_VPN, I18N.t('tag_vpns')));
+    if (pkg.hideDev)     chips.appendChild(chipIcon('chip--hidedev', SVG_SHIELD_DEV, I18N.t('tag_hidedev')));
     // tweak tags — muted shared style so they read as a group, not as loud as spoof chips
     if (pkg.dnd)         chips.appendChild(chip('chip--tweak', I18N.t('tag_dnd')));
     if (pkg.dab)         chips.appendChild(chip('chip--tweak', I18N.t('tag_dab')));
@@ -236,7 +244,12 @@ async function persistAndRefresh(successMsg, affectedPkgs) {
       showToast(I18N.t('toast_preview_only'));
       if (window.logEvent) logEvent('Preview mode — not written to device.', 'warn');
     } else {
-      if (successMsg) showToast(successMsg);
+      if (res && res.sysserverNewlyArmed) {
+        showToast(I18N.t('toast_sysserver_reboot'));
+        if (window.logEvent) logEvent('Armed system_server Privacy Shield — reboot once to activate live hooks.', 'warn');
+      } else if (successMsg) {
+        showToast(successMsg);
+      }
       if (window.logEvent) logEvent('Saved to /data/adb/modules/COPG (' + COPG.listDevices().length + ' devices, ' + COPG.listPackages().length + ' packages).', 'success');
     }
   } catch (err) {
@@ -323,6 +336,8 @@ function buildControls() {
         <div class="lib-filters">
           <button class="fchip active" data-filter="all" data-i18n="filter_all">All</button>
           <button class="fchip" data-filter="installed" data-i18n="filter_installed">Installed</button>
+          <button class="fchip" data-filter="vpns" data-i18n="filter_vpns">Hide VPN</button>
+          <button class="fchip" data-filter="hidedev" data-i18n="filter_hidedev">Hide Dev</button>
           <button class="fchip" data-filter="with_cpu" data-i18n="filter_with_cpu">With CPU</button>
           <button class="fchip" data-filter="gpu" data-i18n="filter_gpu">GPU</button>
           <button class="fchip" data-filter="blocked" data-i18n="filter_blocked">Blocked</button>
