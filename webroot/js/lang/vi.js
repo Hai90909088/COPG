@@ -308,7 +308,7 @@ I18N.register('vi', {
   pkg_t_vpns:             'Ẩn VPN',
   pkg_t_vpns_sub:         'Chế độ an toàn qua system_server · Phù hợp app ngân hàng',
   pkg_t_vpnn:             'Ẩn sâu (Trong app + Native)',
-  pkg_t_vpnn_sub:         'Ẩn tun0, LinkProperties & native getifaddrs · Có tác dụng ngay',
+  pkg_t_vpnn_sub:         'Xóa hẳn tun0/wg0 qua getifaddrs, Netlink, ioctl, /proc/net & /sys · Tức thì',
   pkg_t_hidedev:          'Ẩn Nhà phát triển & USB Debug',
   pkg_t_hidedev_sub:      'Giấu Tùy chọn nhà phát triển, ADB & Gỡ lỗi Wi‑Fi',
 
@@ -337,7 +337,7 @@ I18N.register('vi', {
   info_vpns_title:    'Ẩn VPN — An toàn (:vpns)',
   info_vpns_msg:      'Chạy bên trong system_server (không chèn code vào bộ nhớ app, an toàn cho app ngân hàng/pairip). Xóa cờ TRANSPORT_VPN sau khi khởi động lại 1 lần. Lưu ý: chế độ này KHÔNG ẩn LinkProperties (tun0) hay native getifaddrs() — hãy bật thêm "Ẩn sâu (:vpnn)" bên dưới nếu app kiểm tra gắt như VPN Detector.',
   info_vpnn_title:    'Ẩn sâu — Trong app + Native (:vpnn)',
-  info_vpnn_msg:      'Ẩn VPN toàn diện và có tác dụng NGAY LẬP TỨC không cần khởi động lại: hook cả tầng Java trong app (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) LẪN hook native getifaddrs() để giấu hoàn toàn tun0/ppp0. Chuyên trị VPN Detector và app kiểm tra gắt. Nên TẮT với app ngân hàng/pairip hay quét bộ nhớ.',
+  info_vpnn_msg:      'Ẩn VPN toàn diện và có tác dụng NGAY LẬP TỨC không cần khởi động lại: hook cả tầng Java trong app (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) LẪN lớp native nâng cao xóa hẳn tun*/ppp*/wg*/tailscale* khỏi getifaddrs, if_nameindex, Netlink (NETLINK_ROUTE), ioctl, SO_BINDTODEVICE, /proc/net/* và /sys/class/net/. Chuyên trị VPN Detector và app kiểm tra gắt. Nên TẮT với app ngân hàng/pairip hay quét bộ nhớ.',
   info_hidedev_title: 'Ẩn Tùy chọn nhà phát triển & USB Debug (:hidedev)',
   info_hidedev_msg:   'Khiến ứng dụng này luôn thấy Tùy chọn nhà phát triển, Gỡ lỗi USB (ADB) và Gỡ lỗi không dây đang TẮT (0) — xử lý cả bộ nhớ đệm Settings trong app, system property USB (sys.usb.config, init.svc.adbd, …) lẫn truy vấn trực tiếp SettingsProvider qua system_server. Lần ĐẦU TIÊN bật :hidedev cần khởi động lại máy 1 lần để nạp HidedevHook vào system_server (từ lần sau bật thêm app sẽ có tác dụng ngay).',
 

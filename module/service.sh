@@ -14,6 +14,18 @@ for f in "$MODDIR/COPG.json" "$MODDIR/list.json" "$MODDIR/global.json"; do
     fi
 done
 
+for f in "$MODDIR/zygisk/"*.so; do
+    if [ -f "$f" ]; then
+        chmod 0755 "$f" 2>/dev/null
+        chcon u:object_r:system_lib_file:s0 "$f" 2>/dev/null
+    fi
+done
+
+if [ -f "/data/system/copg_vpnn.txt" ]; then
+    chmod 0644 "/data/system/copg_vpnn.txt" 2>/dev/null
+    chcon u:object_r:system_data_file:s0 "/data/system/copg_vpnn.txt" 2>/dev/null
+fi
+
 # Reset system_server boot-crash guards after a successful boot
 for g in copg_fs_bootguard copg_vpn_bootguard copg_lang_bootguard copg_wallpaper_bootguard copg_account_bootguard copg_ssaid_bootguard copg_playsrc_bootguard copg_tensorfeat_bootguard copg_corepatch_bootguard copg_hidedev_bootguard; do
     if [ -f "/data/system/$g" ]; then

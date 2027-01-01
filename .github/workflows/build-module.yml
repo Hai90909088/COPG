@@ -281,6 +281,44 @@ jobs:
           done
           [ -f .build/upstream/module.prop ] && [ ! -f "$STAGE/module.prop" ] && cp .build/upstream/module.prop "$STAGE/module.prop" || true
 
+      - name: Build upgraded VPN-hide Zygisk wrapper (multi-ABI)
+        if: hashFiles('src/vpnhide/CMakeLists.txt') != ''
+        run: |
+          set -e
+          sudo apt-get install -y -qq cmake ninja-build
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
+          if [ -z "$NDK_PATH" ]; then
+            echo "::error::Android NDK not found on runner"
+            exit 1
+          fi
+          STAGE="${{ steps.meta.outputs.stage }}"
+          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "$STAGE/zygisk"
+
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            CORE_NAME="libcopg_core_${ABI}.so"
+            if [ -f "$STAGE/zygisk/${ABI}.so" ]; then
+              mv -f "$STAGE/zygisk/${ABI}.so" "$STAGE/zygisk/${CORE_NAME}"
+            fi
+
+            cmake -S src/vpnhide -B ".build/vpnhide-${ABI}" \
+              -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$ABI" \
+              -DANDROID_PLATFORM=android-28 \
+              -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCORE_SO_NAME="${CORE_NAME}"
+            cmake --build ".build/vpnhide-${ABI}"
+
+            cp -f ".build/vpnhide-${ABI}/libcopg_vpnhide.so" "$STAGE/zygisk/${ABI}.so"
+            if [ -x "$TOOLCHAIN/llvm-strip" ]; then
+              "$TOOLCHAIN/llvm-strip" --strip-unneeded "$STAGE/zygisk/${ABI}.so"
+            fi
+            ls -lh "$STAGE/zygisk/${ABI}.so"
+            [ -f "$STAGE/zygisk/${CORE_NAME}" ] && ls -lh "$STAGE/zygisk/${CORE_NAME}" || true
+          done
+
       - name: Write module.prop and set permissions
         run: |
           set -e
@@ -318,7 +356,7 @@ jobs:
             zip -r -q -X "../../$ZIP_NAME" . \
               -x '.*' '*/.*' '*.tmp' '*.bak' '*.log' '__MACOSX/*' 'webroot/icons/*'
           )
-          for req in webroot/index.html sepolicy.rule; do
+          for req in webroot/index.html sepolicy.rule zygisk/arm64-v8a.so zygisk/armeabi-v7a.so; do
             unzip -Z1 "$ZIP_NAME" | grep -qx "$req" || {
               echo "::error::$req is missing from $ZIP_NAME"
               exit 1

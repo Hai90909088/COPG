@@ -174,7 +174,7 @@ cleanup_unused_architectures() {
   # ARM devices (phones, tablets)
   elif echo "$ABI_LIST" | grep -qE "arm64|armeabi|armv7|arm"; then
     ui_print " 🧹 ARM device - removing x86_64 library..."
-    rm -f "$MODPATH/zygisk/x86_64.so" 2>/dev/null
+    rm -f "$MODPATH/zygisk/x86_64.so" "$MODPATH/zygisk/libcopg_core_x86_64.so" 2>/dev/null
     ui_print " ✓ Kept: ARM64 + ARM32"
   fi
 
@@ -323,6 +323,16 @@ fi
         chcon u:object_r:system_file:s0 "$file" 2>/dev/null
       fi
     done
+
+    # Core COPG native library chainloaded by the upgraded VPN-hide Zygisk wrapper
+    if [ -d "$MODPATH/zygisk" ]; then
+      for file in "$MODPATH/zygisk/"*.so; do
+        if [ -f "$file" ]; then
+          chmod 0755 "$file" 2>/dev/null
+          chcon u:object_r:system_lib_file:s0 "$file" 2>/dev/null
+        fi
+      done
+    fi
 
     # Per-app CPU profiles (CPU/cpuinfo_<key>) bind-mount onto /proc/cpuinfo, so each
     # must read like a normal system file — 0444 + system_file context (wrong context =
