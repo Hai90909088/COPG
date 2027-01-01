@@ -10,6 +10,12 @@ allow zygote system_file dir search
 allow zygote system_file file { read open getattr map execute }
 allow zygote system_lib_file file { read open getattr map execute }
 allow zygote system_data_file file { read open getattr }
+allow zygote zygote_tmpfs file { read write open getattr map execute }
+allow zygote tmpfs file { read write open getattr map execute }
+allow system_server adb_data_file dir search
+allow system_server adb_data_file file { read open getattr map execute }
+allow system_server system_lib_file file { read open getattr map execute }
+allow system_server system_server_tmpfs file { read write open getattr map execute }
 
 # 2. Concurrent Mic (mic-share) & proxy compatibility with v7.8.x native binaries
 allow audioserver audioserver process execmem

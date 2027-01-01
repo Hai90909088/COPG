@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22.1)
-project(copg_vpnhide LANGUAGES CXX)
+project(copg_vpnhide LANGUAGES C CXX ASM)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,7 +34,15 @@ target_compile_options(copg_vpnhide PRIVATE
 target_link_options(copg_vpnhide PRIVATE
   -Wl,--gc-sections
   -Wl,--exclude-libs,ALL
+  -Wl,-z,max-page-size=16384
 )
+
+if(DEFINED SHADOWHOOK_DIR AND EXISTS "${SHADOWHOOK_DIR}/CMakeLists.txt")
+  add_subdirectory("${SHADOWHOOK_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/shadowhook_build")
+  target_compile_definitions(copg_vpnhide PRIVATE HAVE_SHADOWHOOK=1)
+  target_include_directories(copg_vpnhide PRIVATE "${SHADOWHOOK_DIR}/include")
+  target_link_libraries(copg_vpnhide PRIVATE shadowhook)
+endif()
 
 target_link_libraries(copg_vpnhide PRIVATE
   log

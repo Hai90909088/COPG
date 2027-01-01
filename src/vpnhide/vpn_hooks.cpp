@@ -29,8 +29,13 @@
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#ifdef HAVE_SHADOWHOOK
+#include "shadowhook.h"
+#endif
 
 #define LOG_TAG "COPG_VPNHIDE"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -48,7 +53,17 @@ uintptr_t g_self_base = 0;
 uintptr_t g_core_base = 0;
 bool g_hooks_installed = false;
 
-// ── Real libc / libdl function pointers ──────────────────────────────────────
+// Thread-local re-entrancy guard prevents any possible recursion/deadlock when
+// inline hooks are active on libc.so functions (openat, close, stat, recv, etc.).
+thread_local int g_hook_depth = 0;
+
+struct HookGuard {
+    bool reentered;
+    HookGuard() : reentered(g_hook_depth > 0) { ++g_hook_depth; }
+    ~HookGuard() { --g_hook_depth; }
+};
+
+// ── Real libc / libdl function pointers (updated to trampolines by ShadowHook)
 using FnGetifaddrs       = int (*)(struct ifaddrs **);
 using FnFreeifaddrs      = void (*)(struct ifaddrs *);
 using FnIfNameindex      = struct if_nameindex *(*)();
@@ -65,7 +80,9 @@ using FnRecvfrom         = ssize_t (*)(int, void *, size_t, int, struct sockaddr
 using FnRecvmsg          = ssize_t (*)(int, struct msghdr *, int);
 using FnSetsockopt       = int (*)(int, int, int, const void *, socklen_t);
 using FnOpen             = int (*)(const char *, int, ...);
+using FnOpen2            = int (*)(const char *, int);
 using FnOpenat           = int (*)(int, const char *, int, ...);
+using FnOpenat2          = int (*)(int, const char *, int);
 using FnFopen            = FILE *(*)(const char *, const char *);
 using FnAccess           = int (*)(const char *, int);
 using FnFaccessat        = int (*)(int, const char *, int, int);
@@ -94,8 +111,10 @@ FnRecvfrom         real_recvfrom         = nullptr;
 FnRecvmsg          real_recvmsg          = nullptr;
 FnSetsockopt       real_setsockopt       = nullptr;
 FnOpen             real_open             = nullptr;
+FnOpen2            real_open_2           = nullptr;
 FnOpen             real_open64           = nullptr;
 FnOpenat           real_openat           = nullptr;
+FnOpenat2          real_openat_2         = nullptr;
 FnOpenat           real_openat64         = nullptr;
 FnFopen            real_fopen            = nullptr;
 FnFopen            real_fopen64          = nullptr;
@@ -122,8 +141,8 @@ std::mutex g_dir_mu;
 std::unordered_set<DIR *> g_filtered_dirs;
 
 // Inline-storage node matching Bionic's single-free-per-node ifaddrs ABI.
-// Even if a caller reaches Bionic's real freeifaddrs() directly, free(node)
-// frees the entire node + strings + sockaddrs cleanly with zero leaks.
+// Bionic's real freeifaddrs() simply calls free(node) in a loop, so every
+// InlineIfAddrNode is freed completely with zero memory leak.
 struct InlineIfAddrNode {
     struct ifaddrs ifa;
     char name[IFNAMSIZ + 8];
@@ -139,10 +158,11 @@ void resolve_sym(void *lib, const char *name, Fn &out) {
     out = reinterpret_cast<Fn>(p);
 }
 
-bool resolve_real_symbols() {
+bool resolve_real_symbols(void *&out_libc) {
     void *libc = ::dlopen("libc.so", RTLD_NOLOAD | RTLD_NOW);
     if (!libc) libc = ::dlopen("libc.so", RTLD_NOW);
     void *libdl = ::dlopen("libdl.so", RTLD_NOLOAD | RTLD_NOW);
+    out_libc = libc;
 
     resolve_sym(libc, "getifaddrs", real_getifaddrs);
     resolve_sym(libc, "freeifaddrs", real_freeifaddrs);
@@ -160,8 +180,10 @@ bool resolve_real_symbols() {
     resolve_sym(libc, "recvmsg", real_recvmsg);
     resolve_sym(libc, "setsockopt", real_setsockopt);
     resolve_sym(libc, "open", real_open);
+    resolve_sym(libc, "__open_2", real_open_2);
     resolve_sym(libc, "open64", real_open64);
     resolve_sym(libc, "openat", real_openat);
+    resolve_sym(libc, "__openat_2", real_openat_2);
     resolve_sym(libc, "openat64", real_openat64);
     resolve_sym(libc, "fopen", real_fopen);
     resolve_sym(libc, "fopen64", real_fopen64);
@@ -224,12 +246,17 @@ void copy_sockaddr(const struct sockaddr *src, struct sockaddr_storage &dst,
     *out_ptr = reinterpret_cast<struct sockaddr *>(&dst);
 }
 
-// ── 1. getifaddrs / freeifaddrs ──────────────────────────────────────────────
+// ── 1. getifaddrs ────────────────────────────────────────────────────────────
 int hook_getifaddrs(struct ifaddrs **ifap) {
     if (!real_getifaddrs) {
         errno = ENOSYS;
         return -1;
     }
+    HookGuard guard;
+    if (guard.reentered) {
+        return real_getifaddrs(ifap);
+    }
+
     struct ifaddrs *raw = nullptr;
     const int ret = real_getifaddrs(&raw);
     if (ret != 0 || !ifap) {
@@ -279,17 +306,12 @@ int hook_getifaddrs(struct ifaddrs **ifap) {
     return 0;
 }
 
-void hook_freeifaddrs(struct ifaddrs *ifa) {
-    while (ifa) {
-        struct ifaddrs *next = ifa->ifa_next;
-        std::free(ifa);
-        ifa = next;
-    }
-}
-
 // ── 2. if_nameindex / if_nametoindex / if_indextoname ────────────────────────
 struct if_nameindex *hook_if_nameindex() {
     if (!real_if_nameindex) return nullptr;
+    HookGuard guard;
+    if (guard.reentered) return real_if_nameindex();
+
     struct if_nameindex *raw = real_if_nameindex();
     if (!raw) return nullptr;
 
@@ -323,20 +345,14 @@ struct if_nameindex *hook_if_nameindex() {
     return out;
 }
 
-void hook_if_freenameindex(struct if_nameindex *ptr) {
-    if (!ptr) return;
-    for (size_t i = 0; ptr[i].if_index != 0 || ptr[i].if_name != nullptr; ++i) {
-        std::free(ptr[i].if_name);
-    }
-    std::free(ptr);
-}
-
 unsigned int hook_if_nametoindex(const char *ifname) {
-    if (is_vpn_interface(ifname)) {
+    if (!real_if_nametoindex) return 0;
+    HookGuard guard;
+    if (!guard.reentered && is_vpn_interface(ifname)) {
         errno = ENODEV;
         return 0;
     }
-    return real_if_nametoindex ? real_if_nametoindex(ifname) : 0;
+    return real_if_nametoindex(ifname);
 }
 
 char *hook_if_indextoname(unsigned int ifindex, char *ifname) {
@@ -344,8 +360,9 @@ char *hook_if_indextoname(unsigned int ifindex, char *ifname) {
         errno = ENXIO;
         return nullptr;
     }
+    HookGuard guard;
     char *res = real_if_indextoname(ifindex, ifname);
-    if (res && is_vpn_interface(res)) {
+    if (!guard.reentered && res && is_vpn_interface(res)) {
         mark_vpn_ifindex(static_cast<int>(ifindex), true);
         if (ifname) ifname[0] = '\0';
         errno = ENXIO;
@@ -364,6 +381,10 @@ int hook_ioctl(int fd, int request, ...) {
     if (!real_ioctl) {
         errno = ENOSYS;
         return -1;
+    }
+    HookGuard guard;
+    if (guard.reentered) {
+        return real_ioctl(fd, request, arg);
     }
 
     switch (static_cast<unsigned int>(request)) {
@@ -438,26 +459,35 @@ int hook_socket(int domain, int type, int protocol) {
     }
     const int fd = real_socket(domain, type, protocol);
     if (fd >= 0 && domain == AF_NETLINK && protocol == NETLINK_ROUTE) {
-        std::lock_guard<std::mutex> lock(g_nl_mu);
-        g_nl_route_fds.insert(fd);
+        HookGuard guard;
+        if (!guard.reentered) {
+            std::lock_guard<std::mutex> lock(g_nl_mu);
+            g_nl_route_fds.insert(fd);
+        }
     }
     return fd;
 }
 
 int hook_close(int fd) {
-    if (fd >= 0) {
-        std::lock_guard<std::mutex> lock(g_nl_mu);
-        g_nl_route_fds.erase(fd);
+    if (fd >= 0 && g_hook_depth == 0) {
+        HookGuard guard;
+        if (!guard.reentered) {
+            std::lock_guard<std::mutex> lock(g_nl_mu);
+            g_nl_route_fds.erase(fd);
+        }
     }
     return real_close ? real_close(fd) : -1;
 }
 
 int hook_dup(int oldfd) {
     const int newfd = real_dup ? real_dup(oldfd) : -1;
-    if (newfd >= 0) {
-        std::lock_guard<std::mutex> lock(g_nl_mu);
-        if (g_nl_route_fds.find(oldfd) != g_nl_route_fds.end()) {
-            g_nl_route_fds.insert(newfd);
+    if (newfd >= 0 && g_hook_depth == 0) {
+        HookGuard guard;
+        if (!guard.reentered) {
+            std::lock_guard<std::mutex> lock(g_nl_mu);
+            if (g_nl_route_fds.find(oldfd) != g_nl_route_fds.end()) {
+                g_nl_route_fds.insert(newfd);
+            }
         }
     }
     return newfd;
@@ -465,12 +495,15 @@ int hook_dup(int oldfd) {
 
 int hook_dup2(int oldfd, int newfd) {
     const int res = real_dup2 ? real_dup2(oldfd, newfd) : -1;
-    if (res >= 0) {
-        std::lock_guard<std::mutex> lock(g_nl_mu);
-        if (g_nl_route_fds.find(oldfd) != g_nl_route_fds.end()) {
-            g_nl_route_fds.insert(res);
-        } else {
-            g_nl_route_fds.erase(res);
+    if (res >= 0 && g_hook_depth == 0) {
+        HookGuard guard;
+        if (!guard.reentered) {
+            std::lock_guard<std::mutex> lock(g_nl_mu);
+            if (g_nl_route_fds.find(oldfd) != g_nl_route_fds.end()) {
+                g_nl_route_fds.insert(res);
+            } else {
+                g_nl_route_fds.erase(res);
+            }
         }
     }
     return res;
@@ -481,7 +514,8 @@ ssize_t hook_recv(int fd, void *buf, size_t len, int flags) {
         errno = ENOSYS;
         return -1;
     }
-    if (!is_tracked_nl_route(fd, nullptr) || !buf || (flags & MSG_PEEK)) {
+    HookGuard guard;
+    if (guard.reentered || !buf || (flags & MSG_PEEK) || !is_tracked_nl_route(fd, nullptr)) {
         return real_recv(fd, buf, len, flags);
     }
     for (int attempt = 0; attempt < 32; ++attempt) {
@@ -502,7 +536,8 @@ ssize_t hook_recvfrom(int fd, void *buf, size_t len, int flags,
         errno = ENOSYS;
         return -1;
     }
-    if (!buf || (flags & MSG_PEEK)) {
+    HookGuard guard;
+    if (guard.reentered || !buf || (flags & MSG_PEEK)) {
         return real_recvfrom(fd, buf, len, flags, src_addr, addrlen);
     }
     const bool known_nl = is_tracked_nl_route(fd, src_addr);
@@ -526,7 +561,8 @@ ssize_t hook_recvmsg(int fd, struct msghdr *msg, int flags) {
         errno = ENOSYS;
         return -1;
     }
-    if (!msg || !msg->msg_iov || msg->msg_iovlen == 0 || (flags & MSG_PEEK)) {
+    HookGuard guard;
+    if (guard.reentered || !msg || !msg->msg_iov || msg->msg_iovlen == 0 || (flags & MSG_PEEK)) {
         return real_recvmsg(fd, msg, flags);
     }
     const auto *sa = static_cast<const struct sockaddr *>(msg->msg_name);
@@ -550,7 +586,6 @@ ssize_t hook_recvmsg(int fd, struct msghdr *msg, int flags) {
                 static_cast<size_t>(n),
                 real_ifindex_resolver, &retry);
         } else {
-            // Multi-iov fallback: flatten, filter, scatter back.
             std::vector<uint8_t> flat(static_cast<size_t>(n));
             size_t copied = 0;
             for (size_t i = 0; i < static_cast<size_t>(msg->msg_iovlen) && copied < flat.size(); ++i) {
@@ -575,7 +610,12 @@ ssize_t hook_recvmsg(int fd, struct msghdr *msg, int flags) {
 
 int hook_setsockopt(int sockfd, int level, int optname,
                     const void *optval, socklen_t optlen) {
-    if (level == SOL_SOCKET && optval && optlen > 0) {
+    if (!real_setsockopt) {
+        errno = ENOSYS;
+        return -1;
+    }
+    HookGuard guard;
+    if (!guard.reentered && level == SOL_SOCKET && optval && optlen > 0) {
         if (optname == SO_BINDTODEVICE) {
             if (is_vpn_interface_n(static_cast<const char *>(optval),
                                    static_cast<size_t>(optlen))) {
@@ -594,7 +634,7 @@ int hook_setsockopt(int sockfd, int level, int optname,
         }
 #endif
     }
-    return real_setsockopt ? real_setsockopt(sockfd, level, optname, optval, optlen) : -1;
+    return real_setsockopt(sockfd, level, optname, optval, optlen);
 }
 
 // ── 5. /proc/net/* & /sys/class/net/* interception ───────────────────────────
@@ -602,7 +642,6 @@ std::string resolve_at_path(int dirfd, const char *path) {
     if (!path) return {};
     if (path[0] == '/' || dirfd == AT_FDCWD || dirfd < 0) return path;
 
-    // Fast skip for ordinary relative paths that can't be net/vpn targets.
     const bool interesting =
         is_vpn_interface(path) ||
         std::strcmp(path, "route") == 0 ||
@@ -637,7 +676,6 @@ int create_filtered_memfd(int real_fd, ProcNetKind kind, int flags) {
     const unsigned int mfd_flags = (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0U;
     int mfd = static_cast<int>(::syscall(__NR_memfd_create, "net", mfd_flags));
     if (mfd < 0) {
-        // Fallback: rewind real_fd if possible.
         ::lseek(real_fd, 0, SEEK_SET);
         return real_fd;
     }
@@ -649,7 +687,7 @@ int create_filtered_memfd(int real_fd, ProcNetKind kind, int flags) {
         written += static_cast<size_t>(w);
     }
     ::lseek(mfd, 0, SEEK_SET);
-    if (real_close) real_close(real_fd); else ::close(real_fd);
+    if (real_close) real_close(real_fd); else ::syscall(__NR_close, real_fd);
     return mfd;
 }
 
@@ -658,7 +696,8 @@ int common_openat(FnOpenat orig_openat, int dirfd, const char *pathname, int fla
         errno = ENOSYS;
         return -1;
     }
-    if (pathname) {
+    HookGuard guard;
+    if (!guard.reentered && pathname) {
         const std::string full = resolve_at_path(dirfd, pathname);
         if (is_blocked_vpn_path(full.c_str())) {
             errno = ENOENT;
@@ -687,6 +726,10 @@ int hook_open(const char *pathname, int flags, ...) {
         va_end(ap);
     }
     return common_openat(real_openat, AT_FDCWD, pathname, flags, mode);
+}
+
+int hook_open_2(const char *pathname, int flags) {
+    return common_openat(real_openat, AT_FDCWD, pathname, flags, 0);
 }
 
 int hook_open64(const char *pathname, int flags, ...) {
@@ -720,6 +763,10 @@ int hook_openat(int dirfd, const char *pathname, int flags, ...) {
     return common_openat(real_openat, dirfd, pathname, flags, mode);
 }
 
+int hook_openat_2(int dirfd, const char *pathname, int flags) {
+    return common_openat(real_openat, dirfd, pathname, flags, 0);
+}
+
 int hook_openat64(int dirfd, const char *pathname, int flags, ...) {
     mode_t mode = 0;
     if ((flags & O_CREAT)
@@ -741,7 +788,8 @@ FILE *common_fopen(FnFopen orig_fopen, const char *pathname, const char *mode) {
         errno = ENOSYS;
         return nullptr;
     }
-    if (pathname) {
+    HookGuard guard;
+    if (!guard.reentered && pathname) {
         if (is_blocked_vpn_path(pathname)) {
             errno = ENOENT;
             return nullptr;
@@ -750,11 +798,12 @@ FILE *common_fopen(FnFopen orig_fopen, const char *pathname, const char *mode) {
         if (kind != ProcNetKind::NONE && mode && mode[0] == 'r') {
             int open_flags = O_RDONLY;
             if (std::strchr(mode, 'e') != nullptr) open_flags |= O_CLOEXEC;
-            const int fd = common_openat(real_openat, AT_FDCWD, pathname, open_flags, 0);
-            if (fd < 0) return nullptr;
+            const int real_fd = real_openat ? real_openat(AT_FDCWD, pathname, open_flags, 0) : -1;
+            if (real_fd < 0) return nullptr;
+            const int fd = create_filtered_memfd(real_fd, kind, open_flags);
             FILE *fp = ::fdopen(fd, mode);
             if (!fp) {
-                if (real_close) real_close(fd); else ::close(fd);
+                if (real_close) real_close(fd); else ::syscall(__NR_close, fd);
             }
             return fp;
         }
@@ -771,80 +820,101 @@ FILE *hook_fopen64(const char *pathname, const char *mode) {
 }
 
 int hook_access(const char *pathname, int mode) {
-    if (is_blocked_vpn_path(pathname)) {
+    if (!real_access) return -1;
+    HookGuard guard;
+    if (!guard.reentered && is_blocked_vpn_path(pathname)) {
         errno = ENOENT;
         return -1;
     }
-    return real_access ? real_access(pathname, mode) : -1;
+    return real_access(pathname, mode);
 }
 
 int hook_faccessat(int dirfd, const char *pathname, int mode, int flags) {
-    if (pathname && is_blocked_vpn_path(resolve_at_path(dirfd, pathname).c_str())) {
+    if (!real_faccessat) return -1;
+    HookGuard guard;
+    if (!guard.reentered && pathname &&
+        is_blocked_vpn_path(resolve_at_path(dirfd, pathname).c_str())) {
         errno = ENOENT;
         return -1;
     }
-    return real_faccessat ? real_faccessat(dirfd, pathname, mode, flags) : -1;
+    return real_faccessat(dirfd, pathname, mode, flags);
 }
 
 int hook_stat(const char *pathname, void *statbuf) {
-    if (is_blocked_vpn_path(pathname)) {
+    if (!real_stat) return -1;
+    HookGuard guard;
+    if (!guard.reentered && is_blocked_vpn_path(pathname)) {
         errno = ENOENT;
         return -1;
     }
-    return real_stat ? real_stat(pathname, statbuf) : -1;
+    return real_stat(pathname, statbuf);
 }
 
 int hook_stat64(const char *pathname, void *statbuf) {
-    if (is_blocked_vpn_path(pathname)) {
+    auto fn = real_stat64 ? real_stat64 : real_stat;
+    if (!fn) return -1;
+    HookGuard guard;
+    if (!guard.reentered && is_blocked_vpn_path(pathname)) {
         errno = ENOENT;
         return -1;
     }
-    auto fn = real_stat64 ? real_stat64 : real_stat;
-    return fn ? fn(pathname, statbuf) : -1;
+    return fn(pathname, statbuf);
 }
 
 int hook_lstat(const char *pathname, void *statbuf) {
-    if (is_blocked_vpn_path(pathname)) {
+    if (!real_lstat) return -1;
+    HookGuard guard;
+    if (!guard.reentered && is_blocked_vpn_path(pathname)) {
         errno = ENOENT;
         return -1;
     }
-    return real_lstat ? real_lstat(pathname, statbuf) : -1;
+    return real_lstat(pathname, statbuf);
 }
 
 int hook_lstat64(const char *pathname, void *statbuf) {
-    if (is_blocked_vpn_path(pathname)) {
+    auto fn = real_lstat64 ? real_lstat64 : real_lstat;
+    if (!fn) return -1;
+    HookGuard guard;
+    if (!guard.reentered && is_blocked_vpn_path(pathname)) {
         errno = ENOENT;
         return -1;
     }
-    auto fn = real_lstat64 ? real_lstat64 : real_lstat;
-    return fn ? fn(pathname, statbuf) : -1;
+    return fn(pathname, statbuf);
 }
 
 int hook_fstatat(int dirfd, const char *pathname, void *statbuf, int flags) {
-    if (pathname && is_blocked_vpn_path(resolve_at_path(dirfd, pathname).c_str())) {
+    if (!real_fstatat) return -1;
+    HookGuard guard;
+    if (!guard.reentered && pathname &&
+        is_blocked_vpn_path(resolve_at_path(dirfd, pathname).c_str())) {
         errno = ENOENT;
         return -1;
     }
-    return real_fstatat ? real_fstatat(dirfd, pathname, statbuf, flags) : -1;
+    return real_fstatat(dirfd, pathname, statbuf, flags);
 }
 
 int hook_fstatat64(int dirfd, const char *pathname, void *statbuf, int flags) {
-    if (pathname && is_blocked_vpn_path(resolve_at_path(dirfd, pathname).c_str())) {
+    auto fn = real_fstatat64 ? real_fstatat64 : real_fstatat;
+    if (!fn) return -1;
+    HookGuard guard;
+    if (!guard.reentered && pathname &&
+        is_blocked_vpn_path(resolve_at_path(dirfd, pathname).c_str())) {
         errno = ENOENT;
         return -1;
     }
-    auto fn = real_fstatat64 ? real_fstatat64 : real_fstatat;
-    return fn ? fn(dirfd, pathname, statbuf, flags) : -1;
+    return fn(dirfd, pathname, statbuf, flags);
 }
 
 // ── 6. opendir / readdir / readdir64 / closedir ──────────────────────────────
 DIR *hook_opendir(const char *name) {
-    if (is_blocked_vpn_path(name)) {
+    if (!real_opendir) return nullptr;
+    HookGuard guard;
+    if (!guard.reentered && is_blocked_vpn_path(name)) {
         errno = ENOENT;
         return nullptr;
     }
-    DIR *dir = real_opendir ? real_opendir(name) : nullptr;
-    if (dir && is_net_dir_path(name)) {
+    DIR *dir = real_opendir(name);
+    if (!guard.reentered && dir && is_net_dir_path(name)) {
         std::lock_guard<std::mutex> lock(g_dir_mu);
         g_filtered_dirs.insert(dir);
     }
@@ -853,6 +923,9 @@ DIR *hook_opendir(const char *name) {
 
 struct dirent *hook_readdir(DIR *dirp) {
     if (!real_readdir) return nullptr;
+    HookGuard guard;
+    if (guard.reentered) return real_readdir(dirp);
+
     bool filtered = false;
     {
         std::lock_guard<std::mutex> lock(g_dir_mu);
@@ -869,6 +942,9 @@ struct dirent *hook_readdir(DIR *dirp) {
 
 struct dirent64 *hook_readdir64(DIR *dirp) {
     if (!real_readdir64) return nullptr;
+    HookGuard guard;
+    if (guard.reentered) return real_readdir64(dirp);
+
     bool filtered = false;
     {
         std::lock_guard<std::mutex> lock(g_dir_mu);
@@ -884,17 +960,19 @@ struct dirent64 *hook_readdir64(DIR *dirp) {
 }
 
 int hook_closedir(DIR *dirp) {
-    if (dirp) {
-        std::lock_guard<std::mutex> lock(g_dir_mu);
-        g_filtered_dirs.erase(dirp);
+    if (dirp && g_hook_depth == 0) {
+        HookGuard guard;
+        if (!guard.reentered) {
+            std::lock_guard<std::mutex> lock(g_dir_mu);
+            g_filtered_dirs.erase(dirp);
+        }
     }
     return real_closedir ? real_closedir(dirp) : -1;
 }
 
-// Forward declaration for dlopen runtime patching.
 const PltHookSpec *get_hook_table(size_t &count);
 
-// ── 7. dlopen / android_dlopen_ext (patch app .so loaded at runtime) ─────────
+// ── 7. dlopen / android_dlopen_ext (backup ELF patcher for non-ShadowHook ABIs)
 void *hook_dlopen(const char *filename, int flag) {
     void *handle = real_dlopen ? real_dlopen(filename, flag) : nullptr;
     if (handle && g_hooks_installed) {
@@ -921,9 +999,7 @@ void *hook_android_dlopen_ext(const char *filename, int flag,
 const PltHookSpec *get_hook_table(size_t &count) {
     static const PltHookSpec kSpecs[] = {
         {"getifaddrs",         reinterpret_cast<void *>(&hook_getifaddrs)},
-        {"freeifaddrs",        reinterpret_cast<void *>(&hook_freeifaddrs)},
         {"if_nameindex",       reinterpret_cast<void *>(&hook_if_nameindex)},
-        {"if_freenameindex",   reinterpret_cast<void *>(&hook_if_freenameindex)},
         {"if_nametoindex",     reinterpret_cast<void *>(&hook_if_nametoindex)},
         {"if_indextoname",     reinterpret_cast<void *>(&hook_if_indextoname)},
         {"ioctl",              reinterpret_cast<void *>(&hook_ioctl)},
@@ -936,8 +1012,10 @@ const PltHookSpec *get_hook_table(size_t &count) {
         {"recvmsg",            reinterpret_cast<void *>(&hook_recvmsg)},
         {"setsockopt",         reinterpret_cast<void *>(&hook_setsockopt)},
         {"open",               reinterpret_cast<void *>(&hook_open)},
+        {"__open_2",           reinterpret_cast<void *>(&hook_open_2)},
         {"open64",             reinterpret_cast<void *>(&hook_open64)},
         {"openat",             reinterpret_cast<void *>(&hook_openat)},
+        {"__openat_2",         reinterpret_cast<void *>(&hook_openat_2)},
         {"openat64",           reinterpret_cast<void *>(&hook_openat64)},
         {"fopen",              reinterpret_cast<void *>(&hook_fopen)},
         {"fopen64",            reinterpret_cast<void *>(&hook_fopen64)},
@@ -981,6 +1059,80 @@ bool should_skip_zygisk_elf(const char *name, uintptr_t base) {
     return false;
 }
 
+#ifdef HAVE_SHADOWHOOK
+template <typename Fn>
+bool inline_hook_sym(void *libc, const char *name, Fn replacement, Fn &orig_slot) {
+    void *target = libc ? ::dlsym(libc, name) : ::dlsym(RTLD_DEFAULT, name);
+    if (!target) return false;
+
+    // Avoid hooking the exact same address twice (e.g. openat64 == openat on 64-bit),
+    // while still updating orig_slot to the existing ShadowHook trampoline!
+    static std::unordered_map<void *, void *> hooked_addrs;
+    auto it = hooked_addrs.find(target);
+    if (it != hooked_addrs.end()) {
+        orig_slot = reinterpret_cast<Fn>(it->second);
+        return true;
+    }
+
+    void *orig = nullptr;
+    void *stub = shadowhook_hook_func_addr(target, reinterpret_cast<void *>(replacement), &orig);
+    if (stub && orig) {
+        hooked_addrs.emplace(target, orig);
+        orig_slot = reinterpret_cast<Fn>(orig);
+        return true;
+    }
+    LOGW("ShadowHook(%s) failed: %s", name, shadowhook_to_errmsg(shadowhook_get_errno()));
+    return false;
+}
+
+int install_shadowhook_libc(void *libc) {
+    const int rc = shadowhook_init(SHADOWHOOK_MODE_UNIQUE, false);
+    if (rc != 0) {
+        LOGW("shadowhook_init failed: rc=%d (%s)", rc,
+             shadowhook_to_errmsg(shadowhook_get_errno()));
+        return 0;
+    }
+
+    int ok = 0;
+    // Order: hook low-level Netlink & ioctl first so even if getifaddrs was already
+    // patched by another library, Bionic's internal getifaddrs() netlink recv is scrubbed!
+    ok += inline_hook_sym(libc, "socket",          &hook_socket,          real_socket) ? 1 : 0;
+    ok += inline_hook_sym(libc, "close",           &hook_close,           real_close) ? 1 : 0;
+    ok += inline_hook_sym(libc, "dup",             &hook_dup,             real_dup) ? 1 : 0;
+    ok += inline_hook_sym(libc, "dup2",            &hook_dup2,            real_dup2) ? 1 : 0;
+    ok += inline_hook_sym(libc, "recv",            &hook_recv,            real_recv) ? 1 : 0;
+    ok += inline_hook_sym(libc, "recvfrom",        &hook_recvfrom,        real_recvfrom) ? 1 : 0;
+    ok += inline_hook_sym(libc, "recvmsg",         &hook_recvmsg,         real_recvmsg) ? 1 : 0;
+    ok += inline_hook_sym(libc, "setsockopt",      &hook_setsockopt,      real_setsockopt) ? 1 : 0;
+    ok += inline_hook_sym(libc, "ioctl",           &hook_ioctl,           real_ioctl) ? 1 : 0;
+    ok += inline_hook_sym(libc, "getifaddrs",      &hook_getifaddrs,      real_getifaddrs) ? 1 : 0;
+    ok += inline_hook_sym(libc, "if_nameindex",    &hook_if_nameindex,    real_if_nameindex) ? 1 : 0;
+    ok += inline_hook_sym(libc, "if_nametoindex",  &hook_if_nametoindex,  real_if_nametoindex) ? 1 : 0;
+    ok += inline_hook_sym(libc, "if_indextoname",  &hook_if_indextoname,  real_if_indextoname) ? 1 : 0;
+    ok += inline_hook_sym(libc, "openat",          &hook_openat,          real_openat) ? 1 : 0;
+    ok += inline_hook_sym(libc, "__openat_2",      &hook_openat_2,        real_openat_2) ? 1 : 0;
+    ok += inline_hook_sym(libc, "openat64",        &hook_openat64,        real_openat64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "open",            &hook_open,            real_open) ? 1 : 0;
+    ok += inline_hook_sym(libc, "__open_2",        &hook_open_2,          real_open_2) ? 1 : 0;
+    ok += inline_hook_sym(libc, "open64",          &hook_open64,          real_open64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "fopen",           &hook_fopen,           real_fopen) ? 1 : 0;
+    ok += inline_hook_sym(libc, "fopen64",         &hook_fopen64,         real_fopen64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "access",          &hook_access,          real_access) ? 1 : 0;
+    ok += inline_hook_sym(libc, "faccessat",       &hook_faccessat,       real_faccessat) ? 1 : 0;
+    ok += inline_hook_sym(libc, "stat",            &hook_stat,            real_stat) ? 1 : 0;
+    ok += inline_hook_sym(libc, "stat64",          &hook_stat64,          real_stat64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "lstat",           &hook_lstat,           real_lstat) ? 1 : 0;
+    ok += inline_hook_sym(libc, "lstat64",         &hook_lstat64,         real_lstat64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "fstatat",         &hook_fstatat,         real_fstatat) ? 1 : 0;
+    ok += inline_hook_sym(libc, "fstatat64",       &hook_fstatat64,       real_fstatat64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "opendir",         &hook_opendir,         real_opendir) ? 1 : 0;
+    ok += inline_hook_sym(libc, "readdir",         &hook_readdir,         real_readdir) ? 1 : 0;
+    ok += inline_hook_sym(libc, "readdir64",       &hook_readdir64,       real_readdir64) ? 1 : 0;
+    ok += inline_hook_sym(libc, "closedir",        &hook_closedir,        real_closedir) ? 1 : 0;
+    return ok;
+}
+#endif
+
 }  // namespace
 
 bool install_vpn_hooks(zygisk_abi::api_table *api,
@@ -988,7 +1140,8 @@ bool install_vpn_hooks(zygisk_abi::api_table *api,
                        uintptr_t self_base,
                        uintptr_t core_base) {
     if (g_hooks_installed) return true;
-    if (!resolve_real_symbols()) {
+    void *libc = nullptr;
+    if (!resolve_real_symbols(libc)) {
         LOGW("Failed to resolve core libc symbols; skipping native VPN hooks");
         return false;
     }
@@ -996,66 +1149,75 @@ bool install_vpn_hooks(zygisk_abi::api_table *api,
     g_self_base = self_base;
     g_core_base = core_base;
 
-    size_t spec_count = 0;
-    const PltHookSpec *specs = get_hook_table(spec_count);
+    int inline_count = 0;
+#ifdef HAVE_SHADOWHOOK
+    inline_count = install_shadowhook_libc(libc);
+#endif
 
+    // Also install Zygisk PLT hooks as fallback (for x86_64 or any symbol
+    // ShadowHook did not inline-hook). When ShadowHook succeeded, skip PLT hooks
+    // on dlopen/libc symbols already inline-hooked to avoid redundant overhead.
     bool zygisk_committed = false;
+    if (inline_count == 0) {
+        size_t spec_count = 0;
+        const PltHookSpec *specs = get_hook_table(spec_count);
 
-    if (api && api->pltHookCommit) {
-        if (api_version >= 4 && api->pltHookRegisterV4) {
-            struct RegCtx {
-                zygisk_abi::api_table *api;
-                const PltHookSpec *specs;
-                size_t spec_count;
-                std::unordered_set<uint64_t> seen_dev_ino;
-            } ctx{api, specs, spec_count, {}};
+        if (api && api->pltHookCommit) {
+            if (api_version >= 4 && api->pltHookRegisterV4) {
+                struct RegCtx {
+                    zygisk_abi::api_table *api;
+                    const PltHookSpec *specs;
+                    size_t spec_count;
+                    std::unordered_set<uint64_t> seen_dev_ino;
+                } ctx{api, specs, spec_count, {}};
 
-            ::dl_iterate_phdr([](struct dl_phdr_info *info, size_t, void *data) -> int {
-                auto *c = static_cast<RegCtx *>(data);
-                const uintptr_t base = static_cast<uintptr_t>(info->dlpi_addr);
-                if (should_skip_zygisk_elf(info->dlpi_name, base)) return 0;
+                ::dl_iterate_phdr([](struct dl_phdr_info *info, size_t, void *data) -> int {
+                    auto *c = static_cast<RegCtx *>(data);
+                    const uintptr_t base = static_cast<uintptr_t>(info->dlpi_addr);
+                    if (should_skip_zygisk_elf(info->dlpi_name, base)) return 0;
 
-                struct stat st{};
-                if (::stat(info->dlpi_name, &st) != 0) return 0;
-                const uint64_t key = (static_cast<uint64_t>(st.st_dev) << 32) ^
-                                     static_cast<uint64_t>(st.st_ino);
-                if (!c->seen_dev_ino.insert(key).second) return 0;
+                    struct stat st{};
+                    if (::stat(info->dlpi_name, &st) != 0) return 0;
+                    const uint64_t key = (static_cast<uint64_t>(st.st_dev) << 32) ^
+                                         static_cast<uint64_t>(st.st_ino);
+                    if (!c->seen_dev_ino.insert(key).second) return 0;
 
-                for (size_t i = 0; i < c->spec_count; ++i) {
+                    for (size_t i = 0; i < c->spec_count; ++i) {
+                        void *unused_old = nullptr;
+                        c->api->pltHookRegisterV4(st.st_dev, st.st_ino,
+                                                  c->specs[i].symbol,
+                                                  c->specs[i].replacement,
+                                                  &unused_old);
+                    }
+                    return 0;
+                }, &ctx);
+
+                zygisk_committed = api->pltHookCommit();
+            } else if (api_version < 4 && api->pltHookRegisterV3) {
+                for (size_t i = 0; i < spec_count; ++i) {
                     void *unused_old = nullptr;
-                    c->api->pltHookRegisterV4(st.st_dev, st.st_ino,
-                                              c->specs[i].symbol,
-                                              c->specs[i].replacement,
-                                              &unused_old);
+                    api->pltHookRegisterV3(".*\\.so$", specs[i].symbol,
+                                           specs[i].replacement, &unused_old);
                 }
-                return 0;
-            }, &ctx);
+                if (api->pltHookExcludeV3) {
+                    api->pltHookExcludeV3(".*/libc\\.so$", "");
+                    api->pltHookExcludeV3(".*/libdl\\.so$", "");
+                    api->pltHookExcludeV3(".*/libcopg_core.*\\.so$", "");
+                }
+                zygisk_committed = api->pltHookCommit();
+            }
+        }
 
-            zygisk_committed = api->pltHookCommit();
-        } else if (api_version < 4 && api->pltHookRegisterV3) {
-            for (size_t i = 0; i < spec_count; ++i) {
-                void *unused_old = nullptr;
-                api->pltHookRegisterV3(".*\\.so$", specs[i].symbol,
-                                       specs[i].replacement, &unused_old);
-            }
-            if (api->pltHookExcludeV3) {
-                api->pltHookExcludeV3(".*/libc\\.so$", "");
-                api->pltHookExcludeV3(".*/libdl\\.so$", "");
-                api->pltHookExcludeV3(".*/libcopg_core.*\\.so$", "");
-            }
-            zygisk_committed = api->pltHookCommit();
+        if (zygisk_committed) {
+            snapshot_loaded_elfs(self_base, core_base);
+        } else {
+            patch_newly_loaded_elfs(self_base, core_base, specs, spec_count);
         }
     }
 
-    if (zygisk_committed) {
-        snapshot_loaded_elfs(self_base, core_base);
-    } else {
-        // Fallback: patch loaded ELFs directly if Zygisk pltHookCommit wasn't available.
-        patch_newly_loaded_elfs(self_base, core_base, specs, spec_count);
-    }
-
     g_hooks_installed = true;
-    LOGI("Installed upgraded multi-layer VPN/tun0 hooks (zygisk_plt=%d)", zygisk_committed ? 1 : 0);
+    LOGI("Installed upgraded VPN/tun0 hooks (inline=%d, zygisk_plt=%d)",
+         inline_count, zygisk_committed ? 1 : 0);
     return true;
 }
 
