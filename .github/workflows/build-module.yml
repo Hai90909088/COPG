@@ -333,7 +333,14 @@ jobs:
           txt = re.sub(r'[^\n]*shadowhook\.map\.txt[^\n]*', '# stripped shadowhook.map.txt', txt)
           # Drop sh_jni.c so JNI_OnLoad is never compiled into our Zygisk module
           txt = re.sub(r'[^\n]*sh_jni\.c[^\n]*', '', txt)
-          # ShadowHook v1.0.10 sets -Weverything -Werror which fails on newer NDK Clang 21+
+          # ShadowHook v1.0.10 sets -Weverything -Werror and PUBLIC -std=c17, which breaks on
+          # Clang 21+ and leaks -std=c17 into C++ targets that link against shadowhook
+          txt = re.sub(
+              r'(target_compile_options\s*\(\s*[^\s\)]+\s+)PUBLIC\b',
+              r'\1PRIVATE',
+              txt,
+              flags=re.IGNORECASE,
+          )
           txt = re.sub(r'(?<!\S)-Weverything\b', '-w', txt)
           txt = re.sub(r'(?<!\S)-Werror\b', '-Wno-error', txt)
           # Expose public include directory and suppress third-party warnings on shadowhook
