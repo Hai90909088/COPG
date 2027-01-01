@@ -308,7 +308,7 @@ I18N.register('en', {
   pkg_t_vpns:             'Hide VPN',
   pkg_t_vpns_sub:         'Safe system_server hook · Strips TRANSPORT_VPN (banking safe)',
   pkg_t_vpnn:             'Deep Hide (In-App + Native)',
-  pkg_t_vpnn_sub:         'Unlinks tun0/wg0 across getifaddrs, Netlink, ioctl, /proc/net & /sys · Instant',
+  pkg_t_vpnn_sub:         'Hides tun0, LinkProperties & native getifaddrs · Instant (no reboot)',
   pkg_t_hidedev:          'Hide Dev & USB Debug',
   pkg_t_hidedev_sub:      'Hides Developer Options, ADB & Wireless Debugging',
 
@@ -338,7 +338,7 @@ I18N.register('en', {
   info_vpns_title:     'Hide VPN — Safe (:vpns)',
   info_vpns_msg:       'Runs inside system_server (zero code loaded in the app, safe for banking & pairip). Strips TRANSPORT_VPN from ConnectivityService after 1 reboot. Note: does NOT hide LinkProperties (tun0) or native getifaddrs() — enable "Deep Hide (:vpnn)" below if an app like VPN Detector still sees tun0.',
   info_vpnn_title:     'Deep Hide — In-App + Native (:vpnn)',
-  info_vpnn_msg:       'Full VPN concealment that works IMMEDIATELY without reboot: installs in-app Java hooks (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) PLUS an upgraded native layer that unlinks tun*/ppp*/wg*/tailscale* across getifaddrs, if_nameindex, Netlink (NETLINK_ROUTE), ioctl, SO_BINDTODEVICE, /proc/net/*, and /sys/class/net/. Great for VPN Detector & strict apps. Keep OFF for banking/pairip apps that scan their own memory.',
+  info_vpnn_msg:       'Full VPN concealment that works IMMEDIATELY without reboot: installs in-app Java hooks (NetworkCapabilities, LinkProperties, NetworkInterface, NetworkInfo) PLUS an inline native getifaddrs() hook to hide tun0/ppp0 completely. Great for VPN Detector & strict apps. Keep OFF for banking/pairip apps that scan their own memory.',
   info_hidedev_title:  'Hide Dev Options & USB Debug (:hidedev)',
   info_hidedev_msg:    'Makes this app see Developer Options, USB Debugging (ADB), and Wireless Debugging as OFF (0) — covering in-app Settings cache, USB debug system properties (sys.usb.config, init.svc.adbd, …), and direct SettingsProvider reads via system_server. The FIRST time you enable :hidedev requires 1 reboot so system_server loads HidedevHook (adding more apps afterwards applies immediately).',
 

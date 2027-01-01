@@ -679,7 +679,6 @@
 
   const SSAID_TARGETS_PATH   = '/data/system/copg_ssaid.txt';
   const VPNS_TARGETS_PATH    = '/data/system/copg_vpns.txt';
-  const VPNN_TARGETS_PATH    = '/data/system/copg_vpnn.txt';
   const HIDEDEV_TARGETS_PATH = '/data/system/copg_hidedev.txt';
   const GLOBAL_PATH          = `${MODULE_DIR}/global.json`;
   const SS_HB_PATH           = '/data/system/copg_ss_hb';
@@ -849,10 +848,8 @@
     const toBody = arr => (arr.length ? arr.join('\n') + '\n' : '');
     const ssaidBody   = toBody(ssaidTargets());
     const vpnsList    = tagTargets('vpns');
-    const vpnnList    = [...new Set([...tagTargets('vpnn'), ...tagTargets('vpn')])];
     const hidedevList = tagTargets('hidedev');
     const vpnsBody    = toBody(vpnsList);
-    const vpnnBody    = toBody(vpnnList);
     const hidedevBody = toBody(hidedevList);
 
     const wr = (path, body, ctx) =>
@@ -865,7 +862,6 @@
       wr(LIST_PATH, listStr, 'system_file') +
       wr(SSAID_TARGETS_PATH, ssaidBody, 'system_data_file') +
       wr(VPNS_TARGETS_PATH, vpnsBody, 'system_data_file') +
-      wr(VPNN_TARGETS_PATH, vpnnBody, 'system_data_file') +
       wr(HIDEDEV_TARGETS_PATH, hidedevBody, 'system_data_file');
 
     try {
@@ -877,7 +873,6 @@
       for (const [p, b] of [
         [SSAID_TARGETS_PATH, ssaidBody],
         [VPNS_TARGETS_PATH, vpnsBody],
-        [VPNN_TARGETS_PATH, vpnnBody],
         [HIDEDEV_TARGETS_PATH, hidedevBody],
       ]) {
         try { await writeFileAtomic(p, b); } catch (__) {}
@@ -887,7 +882,7 @@
         await execCommand(`chmod 0644 '${shq(LIST_PATH)}'`);
         await execCommand(`chcon u:object_r:system_file:s0 '${shq(CONFIG_PATH)}'`);
         await execCommand(`chcon u:object_r:system_file:s0 '${shq(LIST_PATH)}'`);
-        for (const p of [SSAID_TARGETS_PATH, VPNS_TARGETS_PATH, VPNN_TARGETS_PATH, HIDEDEV_TARGETS_PATH]) {
+        for (const p of [SSAID_TARGETS_PATH, VPNS_TARGETS_PATH, HIDEDEV_TARGETS_PATH]) {
           await execCommand(`chmod 0644 '${shq(p)}'`);
           await execCommand(`chcon u:object_r:system_data_file:s0 '${shq(p)}'`);
         }

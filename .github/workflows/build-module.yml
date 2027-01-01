@@ -281,117 +281,6 @@ jobs:
           done
           [ -f .build/upstream/module.prop ] && [ ! -f "$STAGE/module.prop" ] && cp .build/upstream/module.prop "$STAGE/module.prop" || true
 
-      - name: Build upgraded VPN-hide Zygisk wrapper (multi-ABI)
-        if: hashFiles('src/vpnhide/CMakeLists.txt') != ''
-        run: |
-          set -e
-          sudo apt-get install -y -qq cmake ninja-build
-          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}"
-          if [ -z "$NDK_PATH" ]; then
-            echo "::error::Android NDK not found on runner"
-            exit 1
-          fi
-          STAGE="${{ steps.meta.outputs.stage }}"
-          TOOLCHAIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          mkdir -p "$STAGE/zygisk"
-
-          # Fetch ByteDance ShadowHook (v1.0.10 — Android 15/16 + 16KB page + PAC/BTI support)
-          # and convert its CMake target to a static archive so inline libc hooks are linked
-          # directly into our self-contained Zygisk wrapper .so with zero extra runtime .so files.
-          SHADOWHOOK_CPP=""
-          if git clone --branch v1.0.10 --depth 1 https://github.com/bytedance/android-inline-hook.git .build/shadowhook; then
-            SHADOWHOOK_CPP="$(pwd)/.build/shadowhook/shadowhook/src/main/cpp"
-            python3 - "$SHADOWHOOK_CPP/CMakeLists.txt" << 'PYEOF'
-          import re, sys
-
-          path = sys.argv[1]
-          with open(path, 'r', encoding='utf-8') as f:
-              txt = f.read()
-
-          # Convert SHARED library targets in ShadowHook to STATIC archives
-          txt = re.sub(
-              r'(add_library\s*\(\s*[^\s\)]+\s+)SHARED\b',
-              r'\1STATIC',
-              txt,
-              flags=re.IGNORECASE,
-          )
-          # Strip linker options / version-script (shadowhook.map.txt) so they cannot
-          # hide zygisk_module_entry or fail static library archiving
-          txt = re.sub(
-              r'target_link_options\s*\([^)]*\)',
-              '# stripped target_link_options for static build',
-              txt,
-              flags=re.DOTALL,
-          )
-          txt = re.sub(
-              r'set_target_properties\s*\([^)]*LINK_FLAGS[^)]*\)',
-              '# stripped LINK_FLAGS for static build',
-              txt,
-              flags=re.DOTALL,
-          )
-          txt = re.sub(r'[^\n]*version-script[^\n]*', '# stripped version-script', txt)
-          txt = re.sub(r'[^\n]*shadowhook\.map\.txt[^\n]*', '# stripped shadowhook.map.txt', txt)
-          # Drop sh_jni.c so JNI_OnLoad is never compiled into our Zygisk module
-          txt = re.sub(r'[^\n]*sh_jni\.c[^\n]*', '', txt)
-          # ShadowHook v1.0.10 sets -Weverything -Werror and PUBLIC -std=c17, which breaks on
-          # Clang 21+ and leaks -std=c17 into C++ targets that link against shadowhook
-          txt = re.sub(
-              r'(target_compile_options\s*\(\s*[^\s\)]+\s+)PUBLIC\b',
-              r'\1PRIVATE',
-              txt,
-              flags=re.IGNORECASE,
-          )
-          txt = re.sub(r'(?<!\S)-Weverything\b', '-w', txt)
-          txt = re.sub(r'(?<!\S)-Werror\b', '-Wno-error', txt)
-          # Expose public include directory and suppress third-party warnings on shadowhook
-          txt += '\ntarget_include_directories(shadowhook PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")\n'
-          txt += 'target_compile_options(shadowhook PRIVATE -w -Wno-error)\n'
-
-          with open(path, 'w', encoding='utf-8') as f:
-              f.write(txt)
-          print(f'Patched {path} for static linking into COPG wrapper')
-          PYEOF
-          else
-            echo "::error::Failed to clone ByteDance ShadowHook v1.0.10"
-            exit 1
-          fi
-
-          for ABI in arm64-v8a armeabi-v7a x86_64; do
-            CORE_NAME="libcopg_core_${ABI}.so"
-            if [ -f "$STAGE/zygisk/${ABI}.so" ]; then
-              mv -f "$STAGE/zygisk/${ABI}.so" "$STAGE/zygisk/${CORE_NAME}"
-            fi
-
-            EXTRA_CMAKE_ARGS=()
-            # ShadowHook supports ARM64 and ARM32; x86_64 cleanly uses the PLT fallback.
-            if [ "$ABI" = "arm64-v8a" ] || [ "$ABI" = "armeabi-v7a" ]; then
-              EXTRA_CMAKE_ARGS+=("-DSHADOWHOOK_DIR=${SHADOWHOOK_CPP}")
-            fi
-
-            cmake -S src/vpnhide -B ".build/vpnhide-${ABI}" \
-              -G Ninja \
-              -DCMAKE_TOOLCHAIN_FILE="$NDK_PATH/build/cmake/android.toolchain.cmake" \
-              -DANDROID_ABI="$ABI" \
-              -DANDROID_PLATFORM=android-28 \
-              -DANDROID_STL=c++_static \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCORE_SO_NAME="${CORE_NAME}" \
-              "${EXTRA_CMAKE_ARGS[@]}"
-            cmake --build ".build/vpnhide-${ABI}"
-
-            cp -f ".build/vpnhide-${ABI}/libcopg_vpnhide.so" "$STAGE/zygisk/${ABI}.so"
-            if [ -x "$TOOLCHAIN/llvm-strip" ]; then
-              "$TOOLCHAIN/llvm-strip" --strip-unneeded "$STAGE/zygisk/${ABI}.so"
-            fi
-            # Verify Zygisk entry points are exported after static ShadowHook link + strip
-            if [ -x "$TOOLCHAIN/llvm-nm" ]; then
-              "$TOOLCHAIN/llvm-nm" -D --defined-only "$STAGE/zygisk/${ABI}.so" | grep -q "zygisk_module_entry"
-              "$TOOLCHAIN/llvm-nm" -D --defined-only "$STAGE/zygisk/${ABI}.so" | grep -q "zygisk_companion_entry"
-            fi
-            ls -lh "$STAGE/zygisk/${ABI}.so"
-            [ -f "$STAGE/zygisk/${CORE_NAME}" ] && ls -lh "$STAGE/zygisk/${CORE_NAME}" || true
-          done
-
       - name: Write module.prop and set permissions
         run: |
           set -e
@@ -429,7 +318,7 @@ jobs:
             zip -r -q -X "../../$ZIP_NAME" . \
               -x '.*' '*/.*' '*.tmp' '*.bak' '*.log' '__MACOSX/*' 'webroot/icons/*'
           )
-          for req in webroot/index.html sepolicy.rule zygisk/arm64-v8a.so zygisk/armeabi-v7a.so; do
+          for req in webroot/index.html sepolicy.rule; do
             unzip -Z1 "$ZIP_NAME" | grep -qx "$req" || {
               echo "::error::$req is missing from $ZIP_NAME"
               exit 1
